@@ -14,7 +14,7 @@ This Django app provides a complete, native integration with the [Asaas Payment 
 
 ## Configuration
 
-Ensure the following environment variables are set in your `.env` file or environment (they are loaded in `core/settings.py`):
+Copy `.env.example` to `.env` and fill it in (it is loaded in `core/settings.py`). The Asaas values are:
 
 ```env
 ASAAS_API_URL=https://sandbox.asaas.com/api/v3
@@ -52,7 +52,8 @@ curl -X POST http://localhost:8000/api/billing/subscribe/ \
 -d '{
     "plan_id": "<uuid-of-the-plan>",
     "billing_type": "PIX",
-    "cycle": "MONTHLY"
+    "cycle": "MONTHLY",
+    "cpf_cnpj": "<customer CPF or CNPJ>"
 }'
 ```
 
@@ -79,7 +80,8 @@ curl -X POST http://localhost:8000/api/billing/pay/ \
 -d '{
     "value": "150.00",
     "billing_type": "PIX",
-    "description": "Consulting Session"
+    "description": "Consulting Session",
+    "cpf_cnpj": "<customer CPF or CNPJ>"
 }'
 ```
 

@@ -1,7 +1,7 @@
 [project]
-name = "payment-asaas-test"
+name = "asaas-saas-subscription-integration"
 version = "0.1.0"
-description = "Add your description here"
+description = "Django REST API for SaaS subscriptions and one-off payments with the Asaas gateway (Pix, credit card, webhooks)."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

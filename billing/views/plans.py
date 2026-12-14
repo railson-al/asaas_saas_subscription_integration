@@ -1,6 +1,6 @@
 from rest_framework import viewsets
-from rest_framework.permissions import IsAuthenticatedOrReadOnly
 from billing.models import Plan
+from billing.permissions import IsAdminOrReadOnly
 from billing.serializers import PlanSerializer
 
 class PlanViewSet(viewsets.ModelViewSet):
@@ -10,7 +10,6 @@ class PlanViewSet(viewsets.ModelViewSet):
     """
     serializer_class = PlanSerializer
     queryset = Plan.objects.all().order_by('monthly_price')
-    # Use IsAuthenticatedOrReadOnly to allow public GET requests (listing plans for signup)
-    # but require authentication to POST/PUT/DELETE plans. You might want an IsAdminUser permission instead for mutations.
-    permission_classes = [IsAuthenticatedOrReadOnly]
+    # Anyone can list plans (signup page); only staff can create, change or delete them.
+    permission_classes = [IsAdminOrReadOnly]
 

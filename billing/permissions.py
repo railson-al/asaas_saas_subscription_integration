@@ -17,6 +17,16 @@ class HasActiveSubscription(permissions.BasePermission):
             # If request.user.subscription raises configured RelatedObjectDoesNotExist
             return False
 
+class IsAdminOrReadOnly(permissions.BasePermission):
+    """
+    Anyone can read; only staff users can create, change or delete.
+    """
+
+    def has_permission(self, request, view):
+        if request.method in permissions.SAFE_METHODS:
+            return True
+        return bool(request.user and request.user.is_staff)
+
 def check_feature_limit(user, feature_key, current_count):
     """
     Utility function to check if the user has reached a specific feature limit.
