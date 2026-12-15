@@ -229,6 +229,52 @@ class SubscribeViewTests(AuthenticatedAPITestCase):
         service.get_pix_qrcode.assert_not_called()
         self.assertFalse(Payment.objects.exists())
 
+    def test_changing_plan_cancels_previous_subscription_in_asaas(self, service):
+        self.configure(service)
+        service.create_subscription.return_value = {'id': 'sub_new'}
+        old_plan = make_plan(name='Old', monthly='5.00', yearly='50.00')
+        Subscription.objects.create(user=self.user, plan=old_plan, billing_type='CREDIT_CARD', cycle='MONTHLY',
+                                    status='ACTIVE', asaas_subscription_id='sub_old')
+
+        response = self.client.post(self.url, {
+            'plan_id': str(self.plan.id), 'billing_type': 'CREDIT_CARD', 'cycle': 'MONTHLY', 'cpf_cnpj': '12345678909',
+        }, format='json')
+
+        self.assertEqual(response.status_code, 201)
+        service.cancel_subscription.assert_called_once_with('sub_old')
+        self.assertEqual(Subscription.objects.get(user=self.user).asaas_subscription_id, 'sub_new')
+
+    def test_failed_cancel_of_previous_subscription_undoes_the_new_one(self, service):
+        self.configure(service)
+        service.create_subscription.return_value = {'id': 'sub_new'}
+        service.cancel_subscription.side_effect = [asaas_service.AsaasAPIException(detail='down'), None]
+        old_plan = make_plan(name='Old', monthly='5.00', yearly='50.00')
+        Subscription.objects.create(user=self.user, plan=old_plan, billing_type='CREDIT_CARD', cycle='MONTHLY',
+                                    status='ACTIVE', asaas_subscription_id='sub_old')
+
+        response = self.client.post(self.url, {
+            'plan_id': str(self.plan.id), 'billing_type': 'CREDIT_CARD', 'cycle': 'MONTHLY', 'cpf_cnpj': '12345678909',
+        }, format='json')
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual([c.args[0] for c in service.cancel_subscription.call_args_list], ['sub_old', 'sub_new'])
+        sub = Subscription.objects.get(user=self.user)
+        self.assertEqual(sub.asaas_subscription_id, 'sub_old')
+        self.assertEqual(sub.status, 'ACTIVE')
+
+    def test_previously_canceled_subscription_is_not_canceled_again(self, service):
+        self.configure(service)
+        old_plan = make_plan(name='Old', monthly='5.00', yearly='50.00')
+        Subscription.objects.create(user=self.user, plan=old_plan, billing_type='PIX', cycle='MONTHLY',
+                                    status='CANCELED', asaas_subscription_id='sub_old')
+
+        response = self.client.post(self.url, {
+            'plan_id': str(self.plan.id), 'billing_type': 'PIX', 'cycle': 'MONTHLY', 'cpf_cnpj': '12345678909',
+        }, format='json')
+
+        self.assertEqual(response.status_code, 201)
+        service.cancel_subscription.assert_not_called()
+
     def test_asaas_failure_returns_503_and_saves_nothing(self, service):
         self.configure(service)
         service.create_customer.side_effect = asaas_service.AsaasAPIException(detail='down')
@@ -406,3 +452,73 @@ class ManagementCommandTests(TestCase):
         paid.refresh_from_db()
         self.assertEqual(expired.status, 'CANCELED')
         self.assertEqual(paid.status, 'RECEIVED')
+
+
+@patch('billing.management.commands.sync_asaas_subscriptions.asaas_service')
+class SyncAsaasSubscriptionsTests(TestCase):
+    def setUp(self):
+        self.plan = make_plan()
+
+    def make_sub(self, username, status, remote_id):
+        user = User.objects.create_user(username=username, password='password')
+        return Subscription.objects.create(user=user, plan=self.plan, billing_type='PIX', cycle='MONTHLY',
+                                           status=status, asaas_subscription_id=remote_id)
+
+    def sync(self, service, remote):
+        service.AsaasAPIException = asaas_service.AsaasAPIException
+        service.get_subscription.side_effect = lambda sid: remote[sid]
+        call_command('sync_asaas_subscriptions', stdout=StringIO())
+
+    def test_remote_active_does_not_activate_unpaid_subscription(self, service):
+        pending = self.make_sub('p', 'PENDING', 'sub_p')
+        past_due = self.make_sub('d', 'PAST_DUE', 'sub_d')
+
+        self.sync(service, {'sub_p': {'status': 'ACTIVE'}, 'sub_d': {'status': 'ACTIVE'}})
+
+        pending.refresh_from_db()
+        past_due.refresh_from_db()
+        self.assertEqual(pending.status, 'PENDING')
+        self.assertEqual(past_due.status, 'PAST_DUE')
+
+    def test_inactive_expired_and_deleted_map_to_local_statuses(self, service):
+        inactive = self.make_sub('i', 'ACTIVE', 'sub_i')
+        expired = self.make_sub('e', 'ACTIVE', 'sub_e')
+        deleted = self.make_sub('x', 'PENDING', 'sub_x')
+
+        self.sync(service, {
+            'sub_i': {'status': 'INACTIVE'},
+            'sub_e': {'status': 'EXPIRED'},
+            'sub_x': {'status': 'ACTIVE', 'deleted': True},
+        })
+
+        for sub, expected in ((inactive, 'CANCELED'), (expired, 'EXPIRED'), (deleted, 'CANCELED')):
+            sub.refresh_from_db()
+            self.assertEqual(sub.status, expected)
+            self.assertIn(sub.status, dict(Subscription.STATUS_CHOICES))
+
+    def test_unknown_status_is_left_unchanged_and_due_date_is_updated(self, service):
+        sub = self.make_sub('u', 'ACTIVE', 'sub_u')
+
+        self.sync(service, {'sub_u': {'status': 'SOMETHING_NEW', 'nextDueDate': '2027-01-10'}})
+
+        sub.refresh_from_db()
+        self.assertEqual(sub.status, 'ACTIVE')
+        self.assertEqual(str(sub.next_due_date), '2027-01-10')
+
+    def test_api_error_skips_only_that_subscription(self, service):
+        broken = self.make_sub('b', 'ACTIVE', 'sub_b')
+        ok = self.make_sub('o', 'ACTIVE', 'sub_o')
+
+        def fake(sid):
+            if sid == 'sub_b':
+                raise asaas_service.AsaasAPIException(detail='down')
+            return {'status': 'INACTIVE'}
+
+        service.AsaasAPIException = asaas_service.AsaasAPIException
+        service.get_subscription.side_effect = fake
+        call_command('sync_asaas_subscriptions', stdout=StringIO())
+
+        broken.refresh_from_db()
+        ok.refresh_from_db()
+        self.assertEqual(broken.status, 'ACTIVE')
+        self.assertEqual(ok.status, 'CANCELED')

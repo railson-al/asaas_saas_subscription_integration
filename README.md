@@ -41,7 +41,7 @@ docs/                 front-end integration guide
 | POST | `/auth/token/` | none | Get a JWT access and refresh token |
 | GET | `/api/billing/plans/` | none | List plans (staff can create and edit) |
 | GET | `/api/billing/me/` | JWT | Current user's subscription |
-| POST | `/api/billing/subscribe/` | JWT | Subscribe to a plan (Pix or credit card) |
+| POST | `/api/billing/subscribe/` | JWT | Subscribe to a plan (Pix or credit card); changing plans cancels the previous subscription in Asaas |
 | POST | `/api/billing/pay/` | JWT | One-off payment |
 | GET | `/api/billing/pix/pending/` | JWT | QR code of the latest pending Pix charge |
 | POST | `/api/billing/webhooks/asaas/` | Asaas token | Receive Asaas events |

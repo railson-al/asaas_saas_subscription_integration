@@ -49,8 +49,19 @@ class SubscribeView(APIView):
                 description=f"Subscription to {plan.name} ({cycle})"
             )
             
+            # Changing plans: cancel the previous subscription in Asaas too, or the
+            # customer keeps being billed for both. If that cancel fails, undo the
+            # new remote subscription and keep the old one as it was.
+            previous = Subscription.objects.filter(user=user).first()
+            if previous and previous.asaas_subscription_id and previous.status != 'CANCELED':
+                try:
+                    asaas_service.cancel_subscription(previous.asaas_subscription_id)
+                except asaas_service.AsaasAPIException:
+                    asaas_service.cancel_subscription(asaas_sub.get('id'))
+                    raise
+
             Subscription.objects.filter(user=user).delete()
-            
+
             sub = Subscription.objects.create(
                 user=user,
                 plan=plan,

@@ -139,7 +139,7 @@ class CreateProjectView(APIView):
 
 You must configure `cron` (or a task runner like Celery) to run these Django management commands periodically to maintain standard state matching:
 
-1. **Daily Sync (Runs at 00:00)**: Catches any missed webhooks and updates local Subscriptions to securely match Asaas.
+1. **Daily Sync (Runs at 00:00)**: Catches missed webhooks. Subscriptions that Asaas reports as `INACTIVE` or deleted become `CANCELED`, and `EXPIRED` ones become `EXPIRED`. An `ACTIVE` subscription in Asaas only means it exists, so it never activates an unpaid local subscription; payment webhooks decide that.
 
    ```bash
    python manage.py sync_asaas_subscriptions
