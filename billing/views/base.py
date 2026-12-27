@@ -1,3 +1,4 @@
+from django.http import Http404
 from rest_framework import status
 from rest_framework.exceptions import APIException, NotFound, ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -17,21 +18,26 @@ class SubscriptionChanged(Conflict):
     default_detail = 'Your subscription changed while this request was running. Check it and try again.'
 
 
-class BillingAPIView(APIView):
-    """Authenticated view whose errors are {"error": "...", "fields": {...}}."""
+class ErrorFormatMixin:
+    """Errors are {"error": "...", "fields": {...}}."""
+
+    def handle_exception(self, exc):
+        if isinstance(exc, Http404):
+            exc = NotFound()
+        if isinstance(exc, ValidationError):
+            return Response({'error': 'Invalid input.', 'fields': exc.detail}, status=exc.status_code)
+        if isinstance(exc, (asaas_service.AsaasAPIException, NotFound, Conflict)):
+            return Response({'error': str(exc.detail)}, status=exc.status_code)
+        return super().handle_exception(exc)
+
+
+class BillingAPIView(ErrorFormatMixin, APIView):
     permission_classes = [IsAuthenticated]
 
     def validate(self, serializer_class):
         serializer = serializer_class(data=self.request.data)
         serializer.is_valid(raise_exception=True)
         return serializer.validated_data
-
-    def handle_exception(self, exc):
-        if isinstance(exc, ValidationError):
-            return Response({'error': 'Invalid input.', 'fields': exc.detail}, status=exc.status_code)
-        if isinstance(exc, (asaas_service.AsaasAPIException, NotFound, Conflict)):
-            return Response({'error': str(exc.detail)}, status=exc.status_code)
-        return super().handle_exception(exc)
 
 
 def charge_details(charge, billing_type):

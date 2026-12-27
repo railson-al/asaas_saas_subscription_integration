@@ -1,6 +1,6 @@
 from django.contrib.auth.models import AnonymousUser
 from django.test import RequestFactory, TestCase
-from django.urls import reverse_lazy
+from django.urls import reverse, reverse_lazy
 from rest_framework.test import APIClient
 
 from ..models import Plan
@@ -72,6 +72,35 @@ class PlanPermissionTests(TestCase):
 
         self.assertEqual(response.status_code, 403)
         self.assertFalse(Plan.objects.filter(name='Team').exists())
+
+    def staff_client(self):
+        client = APIClient()
+        client.force_authenticate(make_user('staff', is_staff=True))
+        return client
+
+    def test_plan_in_use_cannot_be_deleted(self):
+        plan = make_subscription().plan
+
+        response = self.staff_client().delete(reverse('plan-detail', args=[plan.pk]))
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(list(response.data), ['error'])
+        self.assertTrue(Plan.objects.filter(pk=plan.pk).exists())
+
+    def test_unused_plan_can_be_deleted(self):
+        url = reverse('plan-detail', args=[Plan.objects.get().pk])
+        client = self.staff_client()
+
+        self.assertEqual(client.delete(url).status_code, 204)
+
+        response = client.delete(url)
+        self.assertEqual((response.status_code, list(response.data)), (404, ['error']))
+
+    def test_invalid_plan_uses_the_standard_error(self):
+        response = self.staff_client().post(self.url, {**self.new_plan, 'monthly_price': 'x'}, format='json')
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(list(response.data['fields']), ['monthly_price'])
 
     def test_staff_can_create_plan(self):
         client = APIClient()
