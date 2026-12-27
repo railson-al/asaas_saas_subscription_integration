@@ -42,4 +42,5 @@ Implement Pix and Credit Card payment options using Asaas API to handle one-off 
 
 - Invalid input returns 400 with a message per field, before any call to Asaas.
 - The reason of an Asaas error is logged on the server; the client gets a generic message.
-- External API down/timeouts should throw 503 Service Unavailable and suggest retrying.
+- After a timeout or 5xx when creating a charge, look it up once by `externalReference` (the local id) and use it if it exists.
+- Other external API failures should throw 503 Service Unavailable and suggest retrying.

@@ -4,8 +4,10 @@ from unittest.mock import patch
 import requests
 from django.test import override_settings
 from django.urls import reverse_lazy
+from rest_framework import serializers
+from rest_framework.test import APIRequestFactory, force_authenticate
 
-from ..models import Payment
+from ..models import Payment, Plan
 from ..views import PaymentView
 
 from .helpers import (
@@ -96,6 +98,37 @@ class PaymentViewTests(WebhookMixin, AuthenticatedAPITestCase):
             self.assertEqual(self.pay(value=None).status_code, 201)
 
         self.assertEqual(Payment.objects.get().value, Decimal('42.00'))
+
+
+class PlanChoiceSerializer(serializers.Serializer):
+    plan_id = serializers.PrimaryKeyRelatedField(queryset=Plan.objects.all())
+
+
+class FixedPriceView(PaymentView):
+    """The get_amount example of the README, with a plan as the product."""
+
+    def get_amount(self, request, data):
+        return self.validate(PlanChoiceSerializer)['plan_id'].monthly_price
+
+
+class FixedPriceViewTests(AuthenticatedAPITestCase):
+    def pay(self, plan_id):
+        body = {'value': '0.01', 'billing_type': 'PIX', 'cpf_cnpj': CPF, 'plan_id': plan_id}
+        request = APIRequestFactory().post('/', body, format='json')
+        force_authenticate(request, self.user)
+        return FixedPriceView.as_view()(request)
+
+    def test_the_server_sets_the_price(self):
+        self.assertEqual(self.pay(str(self.plan.pk)).status_code, 201)
+        self.assertEqual(Payment.objects.get().value, Decimal('29.90'))
+
+    def test_unknown_product_uses_the_standard_error(self):
+        for plan_id in ('junk', '00000000-0000-0000-0000-000000000000', None):
+            with self.subTest(plan_id):
+                response = self.pay(plan_id)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(list(response.data['fields']), ['plan_id'])
+        self.assertEqual(self.asaas.calls, [])
 
 
 class PendingPixViewTests(AuthenticatedAPITestCase):

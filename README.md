@@ -110,12 +110,18 @@ A limit of `-1` means unlimited, and a feature missing from the plan counts as z
 **By default `/pay/` charges the amount sent by the client.** That is fine for donations or account credits. If the payment buys something with a price, a user could pay 0.01 for it, so override `get_amount`:
 
 ```python
+from rest_framework import serializers
 from billing.views import PaymentView
+
+class ProductSerializer(serializers.Serializer):
+    product_id = serializers.PrimaryKeyRelatedField(queryset=Product.objects.all())
 
 class ProductPaymentView(PaymentView):
     def get_amount(self, request, data):
-        return get_object_or_404(Product, pk=request.data.get('product_id')).price
+        return self.validate(ProductSerializer)['product_id'].price
 ```
+
+`validate` answers an unknown product with the same 400 error format as the other fields.
 
 Route your view before `billing.urls`, on the same path, so the default one is not reachable:
 
@@ -138,7 +144,7 @@ Paths are relative to where you include `billing.urls`.
 | GET | `me/` | user | Subscription of the current user |
 | POST | `subscribe/` | user | Subscribe, or change plan |
 | POST | `pay/` | user | One-off payment |
-| GET | `pix/pending/` | user | QR code of the Pix charge to pay now |
+| GET | `pix/pending/` | user | QR code of the oldest unpaid Pix charge, overdue or not |
 | POST | `webhooks/asaas/` | Asaas token | Receive events |
 
 ```bash
@@ -167,6 +173,7 @@ A `201` means the charge exists, not that it was paid. Poll `me/` until the stat
 - **Access follows payments.** `next_due_date` is the date the customer has paid through, calculated from the paid charges. A refund or chargeback of the current period removes access; one of an older period does not.
 - **Events are stored before they are processed.** If processing fails, the answer is 500 and Asaas delivers again. If the local row does not exist yet, the event waits and is replayed when the row is saved.
 - **Concurrent requests are serialized** with row locks. Two simultaneous subscribe requests end with one subscription, and the other one is canceled in Asaas.
+- **An ambiguous failure is checked.** Charges and subscriptions are created with our own id as `externalReference`. If Asaas times out or returns a 5xx, the app looks that id up once and uses the object if it was created.
 - **Little personal data is kept.** The CPF/CNPJ is sent to Asaas and not stored, stored events contain only the five payment fields the app uses, and Asaas error messages go to the server log, not to the client.
 
 ## Run the demo
@@ -204,17 +211,30 @@ Asaas is replaced by a fake at the HTTP level, so no network or credentials are 
 DATABASE_URL=postgres://user:password@localhost:5432/postgres uv run python manage.py test billing
 ```
 
-CI runs everything on Django 5.2 and 6.0, with SQLite and PostgreSQL, and installs the built wheel in an empty project.
+CI runs everything on Django 5.2, 6.0 and 6.1, with SQLite and PostgreSQL. It also installs the built wheel in an empty project, and runs the tests of a copied folder.
 
 ## Limits
 
-- Version 0.2.0 has been tested against a fake Asaas, not yet against the real sandbox. Test the full flow there before using it in production.
-- Use PostgreSQL in production. SQLite has no row locks, and MySQL was not tested.
-- Changing plans charges the full price of the new plan, without proration, and access waits for its first payment.
-- A canceled subscription loses access immediately, even if the current period was paid.
-- There is no endpoint for users to cancel. Cancel in Asaas and the webhook updates the app.
-- Partial refunds are not handled.
-- Payments created directly in the Asaas dashboard are recorded only if they belong to a known subscription.
+Before production:
+
+- Version 0.2.0 has been tested against a fake Asaas, not yet against the real sandbox. Test the full flow there first.
+- Use PostgreSQL. SQLite has no row locks, and MySQL was not tested.
+
+Not handled:
+
+- If creating a charge or subscription times out and the lookup also fails, or Asaas only shows the object later, it stays in Asaas without a local row and a retry creates another one. The server log has its `externalReference`; cancel it in Asaas.
+- Partial refunds, and `PAYMENT_RECEIVED_IN_CASH_UNDONE`: if you undo a cash payment in Asaas, correct the payment and the subscription in the admin.
+- A missed webhook of a one-off card payment. The commands recover subscriptions and pending Pix charges only.
+- Deleting a user does not cancel anything in Asaas. Cancel the subscription there first, or the customer keeps being billed.
+- Payments created in the Asaas dashboard, unless they belong to a known subscription.
+
+Billing rules to know:
+
+- Changing plans charges the full price of the new plan, and access waits for its first payment.
+- The period starts at the due date, not at the payment date. A first payment made more than one cycle plus the grace period late does not activate the subscription.
+- A canceled subscription loses access immediately, even if the period was paid. Users have no endpoint to cancel; cancel in Asaas.
+
+In the admin, an unprocessed `SUBSCRIPTION_DELETED` event is normal after a plan change: the old row no longer exists. It is kept because the same event can also arrive before a new row is saved. The sync command deletes it after 90 days.
 
 ## License
 

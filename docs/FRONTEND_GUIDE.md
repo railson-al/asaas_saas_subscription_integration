@@ -225,8 +225,10 @@ Billing endpoints return `{"error": "..."}`. Invalid input also has `fields`, wi
 | --- | --- |
 | 400 | Invalid input (`fields` present), or Asaas rejected the data |
 | 401 | Missing or expired token (the body comes from the authentication class, with `detail`) |
-| 404 | Plan not found, or no pending Pix payment |
-| 409 | The subscription changed during the request. Reload `/api/billing/me/` before trying again |
-| 503 | Asaas is unavailable. Try again later |
+| 404 | Plan not found, or no unpaid Pix charge |
+| 409 | The user already has this same subscription, or it changed during the request. Reload `/api/billing/me/` before trying again |
+| 503 | Asaas did not answer correctly. Do not retry automatically (see below) |
+
+After a 503 on `subscribe/` or `pay/`, nothing was saved, but in rare cases Asaas may have created the charge. Let the user decide to try again, and never resend the request in a loop: each attempt can create another charge. If the user got an invoice from Asaas by email, they should contact support instead of paying twice.
 
 `billing_type` and `cycle` must be uppercase: `PIX` or `CREDIT_CARD`, `MONTHLY` or `YEARLY`.
