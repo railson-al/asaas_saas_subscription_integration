@@ -1,9 +1,10 @@
 from django.contrib.auth.models import AnonymousUser
 from django.test import RequestFactory, TestCase
+from django.urls import reverse_lazy
 from rest_framework.test import APIClient
 
-from billing.models import Plan
-from billing.permissions import HasActiveSubscription, check_feature_limit
+from ..models import Plan
+from ..permissions import HasActiveSubscription, check_feature_limit
 
 from .helpers import make_plan, make_subscription, make_user
 
@@ -52,7 +53,7 @@ class HasActiveSubscriptionTests(TestCase):
 
 
 class PlanPermissionTests(TestCase):
-    url = '/api/billing/plans/'
+    url = reverse_lazy('plan-list')
     new_plan = {'name': 'Team', 'monthly_price': '99.00', 'yearly_price': '990.00', 'features': {}}
 
     def setUp(self):

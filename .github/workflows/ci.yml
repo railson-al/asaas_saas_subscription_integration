@@ -41,10 +41,11 @@ jobs:
       - run: uv run --no-sync python manage.py test billing
 
   package:
-    name: Wheel in a fresh project
+    name: Fresh project
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv build --wheel
       - run: .github/check-wheel.sh dist/*.whl
+      - run: .github/check-copied-folder.sh

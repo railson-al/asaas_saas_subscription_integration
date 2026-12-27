@@ -7,10 +7,10 @@ from django.contrib.auth.base_user import AbstractBaseUser
 from django.db import models
 from django.test import SimpleTestCase, TestCase, override_settings
 
-from billing.checks import check_asaas_settings
-from billing.models import Customer
-from billing.services import asaas_service
-from billing.services.asaas_service import AsaasAPIException
+from ..checks import check_asaas_settings
+from ..models import Customer
+from ..services import asaas_service
+from ..services.asaas_service import AsaasAPIException
 
 from .helpers import CPF, FakeAsaasMixin, make_user
 
@@ -41,7 +41,7 @@ class RequestTests(FakeAsaasMixin, SimpleTestCase):
 
     def assertFails(self, failure, status_code):
         self.asaas.failures['POST', '/payments'] = failure
-        with self.assertLogs('billing.services.asaas_service', 'ERROR') as logs:
+        with self.assertLogs(asaas_service.logger, 'ERROR') as logs:
             with self.assertRaises(AsaasAPIException) as ctx:
                 asaas_service.create_payment('cus_1', 'PIX', Decimal('10'), date(2026, 12, 20))
         self.assertEqual(ctx.exception.status_code, status_code)
@@ -100,7 +100,7 @@ class EnsureCustomerTests(FakeAsaasMixin, TestCase):
         user = make_user()
         Customer.objects.create(user=user, asaas_customer_id='cus_gone')
 
-        with self.assertLogs('billing.services.asaas_service', 'ERROR'):
+        with self.assertLogs(asaas_service.logger, 'ERROR'):
             customer_id = asaas_service.ensure_customer(user, CPF)
 
         self.assertNotEqual(customer_id, 'cus_gone')
@@ -111,7 +111,7 @@ class EnsureCustomerTests(FakeAsaasMixin, TestCase):
         Customer.objects.create(user=user, asaas_customer_id='cus_1')
         self.asaas.failures['PUT', '/customers'] = (500, 'down')
 
-        with self.assertLogs('billing.services.asaas_service', 'ERROR'), self.assertRaises(AsaasAPIException):
+        with self.assertLogs(asaas_service.logger, 'ERROR'), self.assertRaises(AsaasAPIException):
             asaas_service.ensure_customer(user, CPF)
 
         self.assertEqual(self.asaas.called('POST', '/customers'), [])

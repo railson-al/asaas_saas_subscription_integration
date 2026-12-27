@@ -6,13 +6,15 @@ from urllib.parse import urlparse
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.urls import reverse_lazy
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from billing.models import Payment, Plan, Subscription
+from ..models import Payment, Plan, Subscription
+from ..services import asaas_service
 
 CPF = '123.456.789-09'
-WEBHOOK_URL = '/api/billing/webhooks/asaas/'
+WEBHOOK_URL = reverse_lazy('webhook_asaas')
 WEBHOOK_TOKEN = 'a-webhook-token-with-at-least-32-characters'
 
 _event_ids = itertools.count(1)
@@ -134,7 +136,7 @@ class FakeAsaas:
         return [call for call in self.calls if call[0] == method and call[1].startswith(prefix)]
 
     def patch(self):
-        return patch('billing.services.asaas_service.requests.request', self)
+        return patch.object(asaas_service.requests, 'request', self)
 
 
 class FakeAsaasMixin:

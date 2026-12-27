@@ -4,9 +4,10 @@ from unittest.mock import patch
 
 from django.test import TestCase, override_settings
 
-from billing.models import Payment
-from billing.services.payloads import InvalidPayload
-from billing.services.state import (
+from ..models import Payment
+from ..services import state
+from ..services.payloads import InvalidPayload
+from ..services.state import (
     Outcome, add_cycle, apply_payment, apply_remote_payment, close_subscription, update_payment_details,
 )
 
@@ -221,7 +222,7 @@ class RemotePaymentTests(TestCase):
         self.assertEqual(self.status_after('PENDING', status='PENDING', deleted=True), 'CANCELED')
 
     def test_unusable_payment_is_logged(self):
-        with self.assertLogs('billing.services.state', 'ERROR'):
+        with self.assertLogs(state.logger, 'ERROR'):
             self.assertIs(apply_remote_payment(asaas_payment(dueDate='x')), Outcome.NONE)
 
 
@@ -238,7 +239,7 @@ class CycleTests(TestCase):
             with self.subTest(f'{start} {cycle}'):
                 self.assertEqual(add_cycle(start, cycle), expected)
 
-    @patch('billing.services.state.timezone.localdate', return_value=date(2027, 1, 31))
+    @patch.object(state.timezone, 'localdate', return_value=date(2027, 1, 31))
     def test_payment_on_31_january_is_paid_through_28_february(self, _):
         subscription = make_subscription()
 

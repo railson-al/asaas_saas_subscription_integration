@@ -2,9 +2,10 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from django.test import override_settings
+from django.urls import reverse_lazy
 
-from billing.models import Payment
-from billing.views import PaymentView
+from ..models import Payment
+from ..views import PaymentView
 
 from .helpers import (
     CPF, WEBHOOK_TOKEN, AuthenticatedAPITestCase, WebhookMixin, days, make_payment, make_user,
@@ -13,7 +14,7 @@ from .helpers import (
 
 @override_settings(ASAAS_WEBHOOK_TOKEN=WEBHOOK_TOKEN)
 class PaymentViewTests(WebhookMixin, AuthenticatedAPITestCase):
-    url = '/api/billing/pay/'
+    url = reverse_lazy('pay')
 
     def pay(self, **overrides):
         body = {'value': '150.00', 'billing_type': 'PIX', 'cpf_cnpj': CPF, **overrides}
@@ -87,7 +88,7 @@ class PaymentViewTests(WebhookMixin, AuthenticatedAPITestCase):
 
 
 class PendingPixViewTests(AuthenticatedAPITestCase):
-    url = '/api/billing/pix/pending/'
+    url = reverse_lazy('pending_pix')
 
     def add(self, asaas_id, offset, user=None):
         self.asaas.payments[asaas_id] = {'id': asaas_id}

@@ -5,8 +5,9 @@ from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from billing.models import Payment, WebhookEvent
-from billing.services.state import apply_payment
+from ..models import Payment, WebhookEvent
+from ..management.commands import sync_asaas_subscriptions
+from ..services.state import apply_payment
 
 from .helpers import FakeAsaasMixin, asaas_payment, days, make_payment, make_subscription, make_user
 
@@ -103,7 +104,7 @@ class SyncAsaasSubscriptionsTests(FakeAsaasMixin, TestCase):
     def test_unknown_status_and_remote_due_date_change_nothing(self):
         subscription = self.make_sub('ACTIVE', 'sub_u', {'status': 'SOMETHING_NEW', 'nextDueDate': '2030-01-10'})
 
-        with self.assertLogs('billing.management.commands.sync_asaas_subscriptions', 'WARNING'):
+        with self.assertLogs(sync_asaas_subscriptions.logger, 'WARNING'):
             self.sync()
 
         self.assertStatuses((subscription, 'ACTIVE'))

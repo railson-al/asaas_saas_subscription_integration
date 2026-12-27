@@ -5,8 +5,11 @@ from django.test import TestCase, override_settings
 from django.urls import resolve
 from rest_framework.test import APIClient
 
-from billing.models import Payment, Subscription, WebhookEvent
-from billing.services.events import replay_events
+from ..models import Payment, Subscription, WebhookEvent
+from ..services import state
+from ..services.events import logger as events_logger
+from ..services.events import replay_events
+from ..views.webhooks import logger as webhook_logger
 
 from .helpers import (
     WEBHOOK_TOKEN, WEBHOOK_URL, WebhookMixin, asaas_event, asaas_payment, days, make_payment, make_plan,
@@ -45,7 +48,7 @@ class AuthenticationTests(WebhookTestCase):
         self.assertEqual(response.status_code, 401)
 
     def test_view_is_not_wrapped_by_atomic_requests(self):
-        self.assertEqual(resolve(WEBHOOK_URL).func._non_atomic_requests, {'default'})
+        self.assertEqual(resolve(str(WEBHOOK_URL)).func._non_atomic_requests, {'default'})
 
 
 class PaymentEventTests(WebhookTestCase):
@@ -166,13 +169,13 @@ class DeliveryTests(WebhookTestCase):
             asaas_event('SUBSCRIPTION_DELETED', subscription={}),
         )
         for body in bad_bodies:
-            with self.subTest(body), self.assertLogs('billing.views.webhooks', 'ERROR'):
+            with self.subTest(body), self.assertLogs(webhook_logger, 'ERROR'):
                 self.assertEqual(self.post_event(body).status_code, 200)
         self.assertFalse(WebhookEvent.objects.exists())
 
     def test_body_that_is_not_json(self):
         for content_type in ('application/json', 'text/plain'):
-            with self.subTest(content_type), self.assertLogs('billing.views.webhooks', 'ERROR'):
+            with self.subTest(content_type), self.assertLogs(webhook_logger, 'ERROR'):
                 response = APIClient().post(
                     WEBHOOK_URL, data='{broken', content_type=content_type,
                     headers={'asaas-access-token': WEBHOOK_TOKEN},
@@ -201,7 +204,7 @@ class DeliveryTests(WebhookTestCase):
     def test_processed_duplicate_is_not_applied_again(self):
         event = asaas_event('PAYMENT_CONFIRMED', asaas_payment())
         self.post_event(event)
-        with patch('billing.services.state.apply_payment') as apply_payment:
+        with patch.object(state, 'apply_payment') as apply_payment:
             self.assertEqual(self.post_event(event).status_code, 200)
 
         apply_payment.assert_not_called()
@@ -209,7 +212,7 @@ class DeliveryTests(WebhookTestCase):
     def test_processing_error_returns_500_and_the_retry_succeeds(self):
         """Bug 2: the exception was swallowed, Asaas got 200 and never retried."""
         event = asaas_event('PAYMENT_CONFIRMED', asaas_payment())
-        with patch('billing.services.state.apply_payment', side_effect=DatabaseError('deadlock')):
+        with patch.object(state, 'apply_payment', side_effect=DatabaseError('deadlock')):
             self.assertEqual(self.post_event(event).status_code, 500)
         self.assertIsNone(WebhookEvent.objects.get().processed_at)
         self.assertStatus('PENDING')
@@ -271,7 +274,7 @@ class ReplayTests(WebhookTestCase):
         WebhookEvent.objects.filter(asaas_payment_id='pay_bad').update(payload={})
 
         self.subscribe()
-        with self.assertLogs('billing.services.events', 'ERROR'):
+        with self.assertLogs(events_logger, 'ERROR'):
             replay_events()
 
         self.assertStatus('ACTIVE', 'CONFIRMED', 'pay_good')

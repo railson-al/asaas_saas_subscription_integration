@@ -5,10 +5,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 from django.db import connection, transaction
 from django.test import TransactionTestCase, override_settings, skipUnlessDBFeature
+from django.urls import reverse
 from rest_framework.test import APIClient
 
-from billing.models import Payment, Subscription, WebhookEvent
-from billing.services.state import apply_payment
+from ..models import Payment, Subscription, WebhookEvent
+from ..services.state import apply_payment
 
 from .helpers import (
     CPF, WEBHOOK_TOKEN, FakeAsaasMixin, WebhookMixin, asaas_event, asaas_payment, make_plan, make_subscription,
@@ -41,7 +42,7 @@ class ConcurrencyTests(FakeAsaasMixin, WebhookMixin, TransactionTestCase):
     def subscribe(self, user, plan):
         client = APIClient()
         client.force_authenticate(user)
-        return client.post('/api/billing/subscribe/', {
+        return client.post(reverse('subscribe'), {
             'plan_id': str(plan.id), 'billing_type': 'CREDIT_CARD', 'cycle': 'MONTHLY', 'cpf_cnpj': CPF,
         }, format='json').status_code
 

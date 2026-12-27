@@ -3,11 +3,13 @@ from unittest.mock import patch
 
 from django.db import DatabaseError
 from django.test import override_settings
-from django.urls import resolve
+from django.urls import resolve, reverse_lazy
 from rest_framework.test import APIClient
 
-from billing.models import Customer, Payment, Subscription
-from billing.views import SubscribeView
+from ..models import Customer, Payment, Subscription
+from ..services import events
+from ..views import SubscribeView
+from ..views.subscriptions import logger as subscribe_logger
 
 from .helpers import (
     CPF, WEBHOOK_TOKEN, AuthenticatedAPITestCase, WebhookMixin, asaas_payment, days, make_payment, make_plan,
@@ -17,7 +19,7 @@ from .helpers import (
 
 @override_settings(ASAAS_WEBHOOK_TOKEN=WEBHOOK_TOKEN)
 class SubscribeViewTests(WebhookMixin, AuthenticatedAPITestCase):
-    url = '/api/billing/subscribe/'
+    url = reverse_lazy('subscribe')
 
     def subscribe(self, **overrides):
         body = {
@@ -36,7 +38,8 @@ class SubscribeViewTests(WebhookMixin, AuthenticatedAPITestCase):
         return self.asaas.called('POST', '/subscriptions')[0][2]['json']['value']
 
     def test_requires_authentication(self):
-        self.assertEqual(APIClient().post(self.url, {}, format='json').status_code, 401)
+        # 401 or 403, depending on the authentication classes of the project.
+        self.assertIn(APIClient().post(self.url, {}, format='json').status_code, (401, 403))
         self.assertEqual(self.asaas.calls, [])
 
     def test_missing_fields(self):
@@ -132,7 +135,7 @@ class SubscribeViewTests(WebhookMixin, AuthenticatedAPITestCase):
         self.make_previous()
         self.asaas.failures['DELETE', '/subscriptions'] = (500, 'down')
 
-        with self.assertLogs('billing.views.subscriptions', 'ERROR') as logs:
+        with self.assertLogs(subscribe_logger, 'ERROR') as logs:
             self.assertEqual(self.subscribe().status_code, 503)
 
         self.assertIn('cancel it manually', logs.output[0])
@@ -191,7 +194,7 @@ class SubscribeViewTests(WebhookMixin, AuthenticatedAPITestCase):
 
         self.assertNotIn('pay_later', response.data['invoice_url'])
         self.assertEqual(Payment.objects.count(), 2)
-        pending = self.client.get('/api/billing/pix/pending/')
+        pending = self.client.get(reverse_lazy('pending_pix'))
         self.assertEqual(pending.data['due_date'], days(0))
 
     def test_webhook_created_before_the_first_charge_is_saved(self):
@@ -238,8 +241,8 @@ class SubscribeViewTests(WebhookMixin, AuthenticatedAPITestCase):
         self.asaas.create_subscriptions = create_and_notify
 
         # The first call is the webhook itself, the second one is the replay.
-        with patch('billing.services.events.process_event', side_effect=[None, DatabaseError('boom')]):
-            with self.assertLogs('billing.services.events', 'ERROR'):
+        with patch.object(events, 'process_event', side_effect=[None, DatabaseError('boom')]):
+            with self.assertLogs(events.logger, 'ERROR'):
                 self.assertEqual(self.subscribe().status_code, 201)
 
     def test_conflict_undoes_the_new_subscription(self):
@@ -271,13 +274,13 @@ class SubscribeViewTests(WebhookMixin, AuthenticatedAPITestCase):
         self.assertEqual(len(self.asaas.canceled), 1)
 
     def test_view_is_not_wrapped_by_atomic_requests(self):
-        for url in (self.url, '/api/billing/pay/'):
-            self.assertEqual(resolve(url).func._non_atomic_requests, {'default'})
+        for url in (self.url, reverse_lazy('pay')):
+            self.assertEqual(resolve(str(url)).func._non_atomic_requests, {'default'})
 
 
 class SubscriptionStatusViewTests(AuthenticatedAPITestCase):
     def test_without_subscription(self):
-        response = self.client.get('/api/billing/me/')
+        response = self.client.get(reverse_lazy('subscription_status'))
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data, {'status': 'no_subscription'})
@@ -285,7 +288,7 @@ class SubscriptionStatusViewTests(AuthenticatedAPITestCase):
     def test_with_subscription(self):
         make_subscription(user=self.user, status='ACTIVE')
 
-        response = self.client.get('/api/billing/me/')
+        response = self.client.get(reverse_lazy('subscription_status'))
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['status'], 'ACTIVE')
