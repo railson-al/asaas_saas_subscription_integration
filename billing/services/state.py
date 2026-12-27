@@ -192,8 +192,10 @@ def _paid_through(subscription):
     latest_paid = payments.filter(status__in=Payment.PAID_STATUSES).order_by('-due_date').first()
     if latest_paid is None:
         return None
+    # A refunded or charged back charge still marks where the paid period ends.
     next_charge = (
-        payments.filter(status__in=Payment.OPEN_STATUSES, due_date__gt=latest_paid.due_date)
+        payments.filter(due_date__gt=latest_paid.due_date)
+        .exclude(status=P.CANCELED)
         .order_by('due_date')
         .first()
     )

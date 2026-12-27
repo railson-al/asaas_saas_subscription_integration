@@ -134,6 +134,28 @@ class ApplyPaymentTests(TestCase):
         self.assertEqual(self.subscription.status, 'PAST_DUE')
         self.assertLessEqual(self.subscription.next_due_date, days(0))
 
+    def test_reversed_renewal_revokes_access_even_with_the_next_charge_open(self):
+        """Asaas creates the next charge about 40 days ahead, so it is usually there already."""
+        for target in ('REFUNDED', 'CHARGEBACK'):
+            with self.subTest(target):
+                Payment.objects.all().delete()
+                self.apply('CONFIRMED', 'pay_1', due=days(-31))
+                self.apply('CONFIRMED', 'pay_2', due=days(0))
+                self.apply('PENDING', 'pay_3', due=days(30))
+                self.assertEqual(self.subscription.status, 'ACTIVE')
+
+                self.apply(target, 'pay_2', due=days(0))
+
+                self.assertEqual(self.subscription.status, 'PAST_DUE')
+                self.assertEqual(self.subscription.next_due_date, days(0))
+
+    def test_canceled_charge_is_not_the_next_one(self):
+        self.apply('CONFIRMED', 'pay_1', due=days(0))
+        self.apply('CANCELED', 'pay_2', due=days(10))
+        self.apply('PENDING', 'pay_3', due=days(30))
+
+        self.assertEqual(self.subscription.next_due_date, days(30))
+
     def test_refund_of_the_only_payment_revokes_access(self):
         self.apply('CONFIRMED')
         self.apply('REFUNDED')
