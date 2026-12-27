@@ -97,13 +97,6 @@ class RequestTests(FakeAsaasMixin, SimpleTestCase):
 
         self.assertEqual(self.asaas.called('GET', '/payments'), [])
 
-    def test_update_subscription_uses_put(self):
-        self.asaas.subscriptions['sub_1'] = {'id': 'sub_1'}
-
-        asaas_service.update_subscription('sub_1', Decimal('10'), 'MONTHLY', date(2026, 12, 20))
-
-        self.assertEqual(self.asaas.calls[0][0], 'PUT')
-
     def test_subscription_payments_follow_the_pagination(self):
         pages = [{'data': [{'id': 1}, {'id': 2}], 'hasMore': True}, {'data': [{'id': 3}], 'hasMore': False}]
         offsets = []

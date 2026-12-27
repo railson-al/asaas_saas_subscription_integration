@@ -7,7 +7,6 @@ Implement monthly and yearly recurring billing cycles via Asaas Subscriptions to
 ## Asaas Endpoints Used
 
 - `POST /v3/subscriptions`: Create a new subscription.
-- `PUT /v3/subscriptions/{id}`: Update an existing subscription.
 - `DELETE /v3/subscriptions/{id}`: Cancel a subscription.
 
 ## Requirements

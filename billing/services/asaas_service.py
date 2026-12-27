@@ -151,14 +151,6 @@ def create_subscription(customer_id, billing_type, value, cycle, next_due_date, 
     }, external_reference)
 
 
-def update_subscription(subscription_id, value, cycle, next_due_date):
-    return _request('PUT', f'/subscriptions/{subscription_id}', json={
-        'value': float(value),
-        'cycle': cycle,
-        'nextDueDate': next_due_date.isoformat(),
-    })
-
-
 def cancel_subscription(subscription_id):
     return _request('DELETE', f'/subscriptions/{subscription_id}')
 
