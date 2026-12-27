@@ -12,7 +12,7 @@ from ..serializers import SubscribeInputSerializer, SubscriptionSerializer
 from ..services import asaas_service
 from ..services.events import replay_events
 from ..services.state import apply_remote_payment
-from .base import BillingAPIView, SubscriptionConflict, charge_details
+from .base import BillingAPIView, Conflict, SubscriptionChanged, charge_details
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +39,9 @@ class SubscribeView(BillingAPIView):
             user=request.user, plan=plan, billing_type=data['billing_type'], cycle=data['cycle'],
             next_due_date=timezone.localdate(),
         )
+        if self.is_already_active(previous, new):
+            raise Conflict('You already have this subscription.')
+
         new.asaas_subscription_id = self.create_remote(new, data['cpf_cnpj'])
         self.cancel_previous(previous, new)
         self.save_or_undo(previous, new)
@@ -51,6 +54,14 @@ class SubscribeView(BillingAPIView):
             "asaas_subscription_id": new.asaas_subscription_id,
             **(charge_details(charge, new.billing_type) if charge else {}),
         }, status=status.HTTP_201_CREATED)
+
+    def is_already_active(self, previous, new):
+        """Replacing it with an identical one would charge the customer again for the same period."""
+        if previous is None or previous.status != Subscription.Status.ACTIVE:
+            return False
+        return all(
+            getattr(previous, field) == getattr(new, field) for field in ('plan_id', 'cycle', 'billing_type')
+        )
 
     def create_remote(self, new, cpf_cnpj):
         remote = asaas_service.create_subscription(
@@ -84,9 +95,9 @@ class SubscribeView(BillingAPIView):
     def save_or_undo(self, previous, new):
         try:
             self.swap(previous, new)
-        except (SubscriptionConflict, IntegrityError) as exc:
+        except (SubscriptionChanged, IntegrityError) as exc:
             self.undo_remote(new)
-            raise SubscriptionConflict() from exc
+            raise SubscriptionChanged() from exc
         except Exception:
             self.undo_remote(new)
             raise
@@ -98,7 +109,7 @@ class SubscribeView(BillingAPIView):
         Customer.objects.select_for_update().get(user=new.user)
         current = Subscription.objects.select_for_update().filter(user=new.user).first()
         if (current and current.pk) != (previous and previous.pk):
-            raise SubscriptionConflict()
+            raise SubscriptionChanged()
         # A new row instead of an update, so payments of the old subscription
         # do not count for the new one.
         if current:

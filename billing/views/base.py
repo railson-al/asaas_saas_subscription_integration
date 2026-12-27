@@ -8,10 +8,13 @@ from ..models import BillingType
 from ..services import asaas_service
 
 
-class SubscriptionConflict(APIException):
+class Conflict(APIException):
     status_code = status.HTTP_409_CONFLICT
+    default_code = 'conflict'
+
+
+class SubscriptionChanged(Conflict):
     default_detail = 'Your subscription changed while this request was running. Check it and try again.'
-    default_code = 'subscription_conflict'
 
 
 class BillingAPIView(APIView):
@@ -26,7 +29,7 @@ class BillingAPIView(APIView):
     def handle_exception(self, exc):
         if isinstance(exc, ValidationError):
             return Response({'error': 'Invalid input.', 'fields': exc.detail}, status=exc.status_code)
-        if isinstance(exc, (asaas_service.AsaasAPIException, NotFound, SubscriptionConflict)):
+        if isinstance(exc, (asaas_service.AsaasAPIException, NotFound, Conflict)):
             return Response({'error': str(exc.detail)}, status=exc.status_code)
         return super().handle_exception(exc)
 

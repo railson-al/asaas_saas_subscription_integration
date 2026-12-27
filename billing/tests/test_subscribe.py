@@ -164,6 +164,34 @@ class SubscribeViewTests(WebhookMixin, AuthenticatedAPITestCase):
         remote = self.asaas.subscriptions[subscription.asaas_subscription_id]
         self.assertEqual(remote['externalReference'], str(subscription.pk))
 
+    def test_repeating_an_active_subscription_is_refused_before_calling_asaas(self):
+        subscription = make_subscription(user=self.user, plan=self.plan, billing_type='PIX', status='ACTIVE')
+
+        response = self.subscribe()
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(list(response.data), ['error'])
+        self.assertEqual(self.asaas.calls, [])
+        self.assertEqual(Subscription.objects.get(), subscription)
+
+    def test_any_difference_from_the_active_subscription_is_accepted(self):
+        for change in ({'cycle': 'YEARLY'}, {'billing_type': 'CREDIT_CARD'}, {'plan_id': str(make_plan().id)}):
+            with self.subTest(change):
+                Subscription.objects.all().delete()
+                make_subscription(
+                    user=self.user, plan=self.plan, billing_type='PIX', status='ACTIVE', asaas_subscription_id=None,
+                )
+                self.assertEqual(self.subscribe(**change).status_code, 201)
+
+    def test_same_plan_can_be_subscribed_again_after_it_ended(self):
+        for status in ('PENDING', 'PAST_DUE', 'CANCELED', 'EXPIRED'):
+            with self.subTest(status):
+                Subscription.objects.all().delete()
+                make_subscription(
+                    user=self.user, plan=self.plan, billing_type='PIX', status=status, asaas_subscription_id=None,
+                )
+                self.assertEqual(self.subscribe().status_code, 201)
+
     def test_customer_is_reused(self):
         self.subscribe()
         self.subscribe()
