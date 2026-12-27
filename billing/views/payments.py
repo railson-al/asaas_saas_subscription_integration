@@ -1,55 +1,48 @@
-from rest_framework.views import APIView
-from rest_framework.response import Response
+from django.db import transaction
+from django.utils import timezone
+from django.utils.decorators import method_decorator
 from rest_framework import status
-from rest_framework.permissions import IsAuthenticated
-from datetime import date
-from billing.models import Payment
-from billing.services import asaas_service
+from rest_framework.exceptions import ValidationError
+from rest_framework.response import Response
 
-class PaymentView(APIView):
-    permission_classes = [IsAuthenticated]
-    
+from ..models import Payment
+from ..serializers import PaymentInputSerializer
+from ..services import asaas_service
+from ..services.events import replay_events
+from ..services.state import apply_payment
+from .base import BillingAPIView, charge_details
+
+
+# The local row must be committed before replay_events runs, even with ATOMIC_REQUESTS.
+@method_decorator(transaction.non_atomic_requests, name='dispatch')
+class PaymentView(BillingAPIView):
+    def get_amount(self, request, data):
+        """
+        The amount to charge. By default the client chooses it, which is only
+        acceptable for open amounts such as donations or credits. To sell
+        something with a price, override this and read the price on the server.
+        """
+        if 'value' not in data:
+            raise ValidationError({'value': ['This field is required.']})
+        return data['value']
+
     def post(self, request):
-        user = request.user
-        value = request.data.get('value')
-        billing_type = request.data.get('billing_type')
-        description = request.data.get('description', 'One-off payment')
-        cpf_cnpj = request.data.get('cpf_cnpj')
-        
-        if not all([value, billing_type, cpf_cnpj]):
-            return Response({"error": "value, billing_type, and cpf_cnpj are required"}, status=status.HTTP_400_BAD_REQUEST)
-            
-        try:
-            customer_id = asaas_service.create_customer(user, cpf_cnpj=cpf_cnpj)
-            due_date = date.today()
-            
-            asaas_pay = asaas_service.create_payment(
-                customer_id=customer_id,
-                billing_type=billing_type,
-                value=value,
-                due_date=due_date,
-                description=description
-            )
-            
-            payment = Payment.objects.create(
-                user=user,
-                asaas_payment_id=asaas_pay.get('id'),
-                value=value,
-                billing_type=billing_type,
-                status='PENDING',
-                due_date=due_date
-            )
-            
-            response_data = {
-                "payment_id": payment.id,
-                "asaas_payment_id": payment.asaas_payment_id,
-            }
-            
-            if billing_type == 'PIX' and payment.asaas_payment_id:
-                pix_data = asaas_service.get_pix_qrcode(payment.asaas_payment_id)
-                response_data['pix'] = pix_data
-                
-            return Response(response_data, status=status.HTTP_201_CREATED)
-            
-        except asaas_service.AsaasAPIException as e:
-            return Response({"error": str(e)}, status=e.status_code)
+        data = self.validate(PaymentInputSerializer)
+        amount = self.get_amount(request, data)
+
+        charge = asaas_service.create_payment(
+            customer_id=asaas_service.ensure_customer(request.user, data['cpf_cnpj']),
+            billing_type=data['billing_type'],
+            value=amount,
+            due_date=timezone.localdate(),
+            description=data['description'],
+        )
+        apply_payment(charge, Payment.Status.PENDING, user=request.user)
+        replay_events(payment_id=charge['id'])
+
+        payment = Payment.objects.get(asaas_payment_id=charge['id'])
+        return Response({
+            "payment_id": payment.id,
+            "asaas_payment_id": payment.asaas_payment_id,
+            **charge_details(charge, data['billing_type']),
+        }, status=status.HTTP_201_CREATED)

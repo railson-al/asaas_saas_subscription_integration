@@ -1,70 +1,50 @@
-from rest_framework.views import APIView
-from rest_framework.response import Response
-from rest_framework import status
-from rest_framework.permissions import AllowAny
-from django.conf import settings
-from billing.models import Subscription, Payment
 import hmac
 import logging
 
+from django.db import transaction
+from django.utils.decorators import method_decorator
+from rest_framework import status
+from rest_framework.exceptions import ParseError, UnsupportedMediaType
+from rest_framework.parsers import JSONParser
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from .. import conf
+from ..services.events import parse_event, receive_event
+from ..services.payloads import InvalidPayload
+
 logger = logging.getLogger(__name__)
 
+
+# With ATOMIC_REQUESTS a processing error would also roll back the stored event.
+@method_decorator(transaction.non_atomic_requests, name='dispatch')
 class WebhookView(APIView):
+    """
+    Asaas repeats a delivery until it gets a 200 and pauses the queue after
+    repeated failures. So a message that can never work is logged and answered
+    with 200, and an unexpected error is left to become a 500.
+    """
+    authentication_classes = []
     permission_classes = [AllowAny]
-    
+    throttle_classes = []
+    parser_classes = [JSONParser]
+
     def post(self, request):
-        token = request.headers.get('asaas-access-token') or ''
-        expected = settings.ASAAS_WEBHOOK_TOKEN or ''
-        if not token or not expected or not hmac.compare_digest(token, expected):
+        if not self.has_valid_token(request):
             return Response({"error": "Unauthorized"}, status=status.HTTP_401_UNAUTHORIZED)
-            
-        event = request.data.get('event')
-        payment_data = request.data.get('payment', {})
-        subscription_id = payment_data.get('subscription')
-        payment_id = payment_data.get('id')
-        
+
         try:
-            if event == 'PAYMENT_CREATED':
-                if subscription_id and payment_id:
-                    sub = Subscription.objects.filter(asaas_subscription_id=subscription_id).first()
-                    if sub:
-                        # Asaas can deliver the same event more than once: create the payment only once.
-                        _, created = Payment.objects.get_or_create(
-                            asaas_payment_id=payment_id,
-                            defaults={
-                                'user': sub.user,
-                                'value': payment_data.get('value', 0),
-                                'billing_type': payment_data.get('billingType', sub.billing_type),
-                                'status': 'PENDING',
-                                'due_date': payment_data.get('dueDate'),
-                            },
-                        )
-                        if not created:
-                            logger.info(f"Payment {payment_id} already exists, skipping (idempotent)")
-
-            elif event == 'PAYMENT_RECEIVED':
-                if payment_id:
-                    Payment.objects.filter(asaas_payment_id=payment_id).update(status='RECEIVED')
-                if subscription_id:
-                    sub = Subscription.objects.filter(asaas_subscription_id=subscription_id).first()
-                    if sub:
-                        sub.status = 'ACTIVE'
-                        sub.save()
-                        
-            elif event == 'PAYMENT_OVERDUE':
-                if payment_id:
-                    Payment.objects.filter(asaas_payment_id=payment_id).update(status='OVERDUE')
-                    
-            elif event == 'PAYMENT_REFUNDED':
-                if payment_id:
-                    Payment.objects.filter(asaas_payment_id=payment_id).update(status='REFUNDED')
-                    
-            elif event == 'SUBSCRIPTION_CANCELED':
-                sub_id = request.data.get('subscription', {}).get('id')
-                if sub_id:
-                    Subscription.objects.filter(asaas_subscription_id=sub_id).update(status='CANCELED')
-
-        except Exception as e:
-            logger.error(f"Webhook processing error: {e}")
-            
+            event = parse_event(request.data)
+        except (ParseError, UnsupportedMediaType, InvalidPayload) as exc:
+            logger.error('Discarded Asaas webhook: %s', exc)
+            event = None
+        if event is not None:
+            receive_event(event)
         return Response({"status": "received"}, status=status.HTTP_200_OK)
+
+    def has_valid_token(self, request):
+        # Bytes, because compare_digest raises TypeError on non-ASCII strings.
+        received = request.headers.get('asaas-access-token', '').encode()
+        expected = (conf.get('WEBHOOK_TOKEN') or '').encode()
+        return bool(expected) and hmac.compare_digest(received, expected)

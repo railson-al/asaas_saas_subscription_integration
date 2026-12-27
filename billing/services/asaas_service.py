@@ -1,106 +1,158 @@
+"""HTTP client for the Asaas API. Every failure is raised as AsaasAPIException."""
+import logging
+
 import requests
-from django.conf import settings
 from rest_framework.exceptions import APIException
+
+from .. import conf
+from ..models import Customer
+
+logger = logging.getLogger(__name__)
+
+PAGE_SIZE = 100
 
 
 class AsaasAPIException(APIException):
+    """
+    A failed call to Asaas. The real reason goes to the server log; the message
+    here is generic because it reaches the API client.
+    """
     status_code = 503
-    default_detail = 'Service temporarily unavailable, try again later.'
-    default_code = 'service_unavailable'
+    default_detail = 'Payment provider unavailable, try again later.'
+    default_code = 'asaas_unavailable'
+
+    def __init__(self, asaas_status=None):
+        self.asaas_status = asaas_status
+        if asaas_status == 400:
+            self.status_code = 400
+            super().__init__('The payment provider rejected the request. Check the submitted data.', 'asaas_rejected')
+        else:
+            super().__init__()
 
 
-def get_asaas_headers():
+def _headers():
     return {
-        'access_token': settings.ASAAS_API_KEY,
-        'Content-Type': 'application/json'
+        'access_token': conf.get('API_KEY'),
+        'Content-Type': 'application/json',
+        'User-Agent': conf.get('USER_AGENT'),
     }
 
 
-def _request(method, path, error_message, ok_statuses=(200,), **kwargs):
-    """Call the Asaas API with a timeout and turn any failure into AsaasAPIException."""
-    url = f"{settings.ASAAS_API_URL}{path}"
+def _request(method, path, **kwargs):
+    url = f"{conf.get('API_URL').rstrip('/')}{path}"
     try:
         response = requests.request(
-            method,
-            url,
-            headers=get_asaas_headers(),
-            timeout=settings.ASAAS_REQUEST_TIMEOUT,
-            **kwargs,
+            method, url, headers=_headers(), timeout=conf.get('REQUEST_TIMEOUT'), **kwargs,
         )
     except requests.RequestException as exc:
-        raise AsaasAPIException(detail=f"{error_message}: {exc}") from exc
+        logger.error('Asaas %s %s failed: %s', method, path, exc)
+        raise AsaasAPIException() from exc
 
-    if response.status_code in ok_statuses:
-        return response.json()
-    raise AsaasAPIException(detail=f"{error_message}: {response.text}")
+    if response.status_code not in (200, 201):
+        logger.error('Asaas %s %s returned %s: %s', method, path, response.status_code, response.text)
+        raise AsaasAPIException(asaas_status=response.status_code)
 
-
-def create_customer(user, cpf_cnpj=None):
-    payload = {
-        "name": user.get_full_name() or user.username,
-        "email": user.email,
-    }
-    if cpf_cnpj:
-        payload["cpfCnpj"] = cpf_cnpj
-
-    data = _request('POST', '/customers', 'Error creating Asaas customer', ok_statuses=(200, 201), json=payload)
-    return data.get('id')
-
-
-def create_payment(customer_id, billing_type, value, due_date, description=""):
-    payload = {
-        "customer": customer_id,
-        "billingType": billing_type,
-        "value": float(value),
-        "dueDate": due_date.strftime("%Y-%m-%d"),
-        "description": description
-    }
-    return _request('POST', '/payments', 'Error creating Asaas payment', ok_statuses=(200, 201), json=payload)
+    try:
+        data = response.json()
+    except ValueError as exc:
+        logger.error('Asaas %s %s returned a body that is not JSON', method, path)
+        raise AsaasAPIException() from exc
+    if not isinstance(data, dict):
+        logger.error('Asaas %s %s returned unexpected JSON', method, path)
+        raise AsaasAPIException()
+    return data
 
 
-def get_pix_qrcode(payment_id):
-    return _request('GET', f'/payments/{payment_id}/pixQrCode', 'Error getting Pix QR Code')
+def _create(path, payload):
+    data = _request('POST', path, json=payload)
+    if not data.get('id'):
+        logger.error('Asaas POST %s returned no id', path)
+        raise AsaasAPIException()
+    return data
 
 
-def create_subscription(customer_id, billing_type, value, cycle, next_due_date, description=""):
-    payload = {
-        "customer": customer_id,
-        "billingType": billing_type,
-        "value": float(value),
-        "nextDueDate": next_due_date.strftime("%Y-%m-%d"),
-        "cycle": cycle,
-        "description": description
-    }
-    return _request('POST', '/subscriptions', 'Error creating Asaas subscription', ok_statuses=(200, 201), json=payload)
+def _customer_payload(user, cpf_cnpj):
+    # Works with custom user models: only the AbstractBaseUser API is assumed.
+    full_name = user.get_full_name() if hasattr(user, 'get_full_name') else ''
+    payload = {'name': full_name or str(user.get_username()), 'cpfCnpj': cpf_cnpj}
+    email = getattr(user, user.get_email_field_name(), '')
+    if email:
+        payload['email'] = email
+    return payload
 
 
-def update_subscription(subscription_id, value, cycle, next_due_date):
-    payload = {
-        "value": float(value),
-        "cycle": cycle,
-        "nextDueDate": next_due_date.strftime("%Y-%m-%d"),
-    }
-    # Asaas updates a subscription with POST /v3/subscriptions/{id}
-    return _request(
-        'POST', f'/subscriptions/{subscription_id}', 'Error updating Asaas subscription',
-        ok_statuses=(200, 201), json=payload,
-    )
+def ensure_customer(user, cpf_cnpj):
+    """Return the Asaas customer id of this user, creating the customer only once."""
+    payload = _customer_payload(user, cpf_cnpj)
+    customer = Customer.objects.filter(user=user).first()
+    if customer:
+        try:
+            _request('PUT', f'/customers/{customer.asaas_customer_id}', json=payload)
+            return customer.asaas_customer_id
+        except AsaasAPIException as exc:
+            if exc.asaas_status != 404:
+                raise
+            # Removed in Asaas, or the API key now belongs to another account: create again.
+
+    customer_id = _create('/customers', payload)['id']
+    Customer.objects.update_or_create(user=user, defaults={'asaas_customer_id': customer_id})
+    return customer_id
 
 
-def cancel_subscription(subscription_id):
-    return _request(
-        'DELETE', f'/subscriptions/{subscription_id}', 'Error canceling Asaas subscription',
-        ok_statuses=(200, 201),
-    )
-
-
-def get_subscription(subscription_id):
-    return _request('GET', f'/subscriptions/{subscription_id}', 'Error getting Asaas subscription')
+def create_payment(customer_id, billing_type, value, due_date, description=''):
+    return _create('/payments', {
+        'customer': customer_id,
+        'billingType': billing_type,
+        'value': float(value),
+        'dueDate': due_date.isoformat(),
+        'description': description,
+    })
 
 
 def get_payment(payment_id):
-    return _request('GET', f'/payments/{payment_id}', 'Error getting Asaas payment')
+    return _request('GET', f'/payments/{payment_id}')
+
+
+def get_pix_qrcode(payment_id):
+    return _request('GET', f'/payments/{payment_id}/pixQrCode')
+
+
+def create_subscription(customer_id, billing_type, value, cycle, next_due_date, description=''):
+    return _create('/subscriptions', {
+        'customer': customer_id,
+        'billingType': billing_type,
+        'value': float(value),
+        'nextDueDate': next_due_date.isoformat(),
+        'cycle': cycle,
+        'description': description,
+    })
+
+
+def update_subscription(subscription_id, value, cycle, next_due_date):
+    return _request('PUT', f'/subscriptions/{subscription_id}', json={
+        'value': float(value),
+        'cycle': cycle,
+        'nextDueDate': next_due_date.isoformat(),
+    })
+
+
+def cancel_subscription(subscription_id):
+    return _request('DELETE', f'/subscriptions/{subscription_id}')
+
+
+def get_subscription(subscription_id):
+    return _request('GET', f'/subscriptions/{subscription_id}')
 
 
 def get_subscription_payments(subscription_id):
-    return _request('GET', f'/subscriptions/{subscription_id}/payments', 'Error getting Asaas subscription payments')
+    """All payments of a subscription, following the pagination."""
+    payments = []
+    while True:
+        page = _request(
+            'GET', f'/subscriptions/{subscription_id}/payments',
+            params={'offset': len(payments), 'limit': PAGE_SIZE},
+        )
+        items = page.get('data') or []
+        payments.extend(items)
+        if not items or not page.get('hasMore'):
+            return payments

@@ -1,64 +1,68 @@
 import logging
+from datetime import timedelta
 
 from django.core.management.base import BaseCommand
+from django.utils import timezone
 
-from billing.models import Subscription
-from billing.services import asaas_service
+from ...models import Subscription, WebhookEvent
+from ...services import asaas_service
+from ...services.events import replay_events
+from ...services.state import apply_remote_payment, close_subscription
 
 logger = logging.getLogger(__name__)
 
+EVENT_RETENTION_DAYS = 90
+
 # Asaas reports a subscription as ACTIVE, INACTIVE or EXPIRED, and marks removed
 # ones with "deleted": true. ACTIVE only means the subscription exists; whether
-# the customer has paid is decided by the payment webhooks, so it never changes
-# the local status here.
+# the customer has paid is decided by the payments, so it never changes the
+# local status here.
 REMOTE_TO_LOCAL_STATUS = {
-    'INACTIVE': 'CANCELED',
-    'EXPIRED': 'EXPIRED',
+    'INACTIVE': Subscription.Status.CANCELED,
+    'EXPIRED': Subscription.Status.EXPIRED,
 }
 
 
 def local_status_for(remote_sub):
     if remote_sub.get('deleted'):
-        return 'CANCELED'
+        return Subscription.Status.CANCELED
     return REMOTE_TO_LOCAL_STATUS.get(remote_sub.get('status'))
 
 
 class Command(BaseCommand):
-    help = 'Syncs local subscriptions with Asaas API to catch missed webhooks'
+    help = 'Syncs local subscriptions and payments with Asaas to catch missed webhooks'
 
     def handle(self, *args, **options):
-        subs = (
+        asaas_ids = list(
             Subscription.objects
             .filter(status__in=['PENDING', 'ACTIVE', 'PAST_DUE'])
             .exclude(asaas_subscription_id__isnull=True)
             .exclude(asaas_subscription_id='')
+            .values_list('asaas_subscription_id', flat=True)
         )
-        count = 0
-        for sub in subs:
-            try:
-                remote_sub = asaas_service.get_subscription(sub.asaas_subscription_id)
-            except asaas_service.AsaasAPIException as e:
-                logger.error("Failed to sync subscription %s: %s", sub.asaas_subscription_id, e)
-                continue
+        synced = sum(self.sync(asaas_id) for asaas_id in asaas_ids)
 
-            changed = False
-            new_status = local_status_for(remote_sub)
-            if new_status and sub.status != new_status:
-                sub.status = new_status
-                changed = True
-            elif remote_sub.get('status') not in (None, 'ACTIVE', *REMOTE_TO_LOCAL_STATUS):
-                logger.warning(
-                    "Unknown Asaas status %r for subscription %s; left unchanged",
-                    remote_sub.get('status'), sub.asaas_subscription_id,
-                )
+        replay_events()
+        cutoff = timezone.now() - timedelta(days=EVENT_RETENTION_DAYS)
+        WebhookEvent.objects.filter(received_at__lt=cutoff).delete()
 
-            next_due_date = remote_sub.get('nextDueDate')
-            if next_due_date and str(sub.next_due_date) != next_due_date:
-                sub.next_due_date = next_due_date
-                changed = True
+        self.stdout.write(self.style.SUCCESS(f'Synced {synced} of {len(asaas_ids)} subscriptions.'))
 
-            if changed:
-                sub.save()
-                count += 1
+    def sync(self, asaas_id):
+        try:
+            remote_sub = asaas_service.get_subscription(asaas_id)
+            remote_payments = asaas_service.get_subscription_payments(asaas_id)
+        except asaas_service.AsaasAPIException:
+            logger.error('Failed to sync subscription %s', asaas_id)
+            return False
 
-        self.stdout.write(self.style.SUCCESS(f'Successfully synced {count} subscriptions.'))
+        new_status = local_status_for(remote_sub)
+        if new_status:
+            close_subscription(asaas_id, new_status)
+        elif remote_sub.get('status') != 'ACTIVE':
+            logger.warning(
+                'Unknown Asaas status %r for subscription %s; left unchanged', remote_sub.get('status'), asaas_id,
+            )
+        for remote in remote_payments:
+            apply_remote_payment(remote)
+        return True

@@ -1,6 +1,7 @@
-from django.urls import path, include
+from django.urls import include, path
 from rest_framework.routers import DefaultRouter
-from billing.views import SubscribeView, PaymentView, WebhookView, PlanViewSet, SubscriptionStatusView, PendingPixView
+
+from .views import PaymentView, PendingPixView, PlanViewSet, SubscribeView, SubscriptionStatusView, WebhookView
 
 router = DefaultRouter()
 router.register(r'plans', PlanViewSet, basename='plan')

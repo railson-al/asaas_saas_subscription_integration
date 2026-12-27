@@ -1,0 +1,82 @@
+from django.contrib.auth.models import AnonymousUser
+from django.test import RequestFactory, TestCase
+from rest_framework.test import APIClient
+
+from billing.models import Plan
+from billing.permissions import HasActiveSubscription, check_feature_limit
+
+from .helpers import make_plan, make_subscription, make_user
+
+
+class FeatureLimitTests(TestCase):
+    def test_plan_str(self):
+        self.assertEqual(str(make_plan()), 'Pro Plan')
+
+    def test_limit_is_checked_against_the_current_count(self):
+        user = make_subscription(status='ACTIVE').user
+
+        self.assertTrue(check_feature_limit(user, 'max_projects', 3))
+        self.assertFalse(check_feature_limit(user, 'max_projects', 5))
+        self.assertFalse(check_feature_limit(user, 'max_projects', 10))
+
+    def test_unlimited_and_missing(self):
+        user = make_subscription(status='ACTIVE', plan=make_plan(features={'max_projects': -1})).user
+
+        self.assertTrue(check_feature_limit(user, 'max_projects', 1000))
+        self.assertFalse(check_feature_limit(user, 'max_users', 0))
+
+    def test_without_subscription(self):
+        self.assertFalse(check_feature_limit(make_user(), 'max_projects', 0))
+        self.assertFalse(check_feature_limit(AnonymousUser(), 'max_projects', 0))
+
+    def test_requires_an_active_subscription(self):
+        subscription = make_subscription()
+        for status in ('PENDING', 'PAST_DUE', 'CANCELED', 'EXPIRED'):
+            with self.subTest(status):
+                subscription.status = status
+                subscription.save()
+                self.assertFalse(check_feature_limit(subscription.user, 'max_projects', 0))
+
+
+class HasActiveSubscriptionTests(TestCase):
+    def allowed(self, user):
+        request = RequestFactory().get('/')
+        request.user = user
+        return HasActiveSubscription().has_permission(request, None)
+
+    def test_only_active_subscribers_are_allowed(self):
+        self.assertTrue(self.allowed(make_subscription(status='ACTIVE').user))
+        self.assertFalse(self.allowed(make_subscription(user=make_user('late'), status='PAST_DUE').user))
+        self.assertFalse(self.allowed(make_user('none')))
+        self.assertFalse(self.allowed(AnonymousUser()))
+
+
+class PlanPermissionTests(TestCase):
+    url = '/api/billing/plans/'
+    new_plan = {'name': 'Team', 'monthly_price': '99.00', 'yearly_price': '990.00', 'features': {}}
+
+    def setUp(self):
+        make_plan()
+
+    def test_anyone_can_list_plans(self):
+        response = APIClient().get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_regular_user_cannot_create_plan(self):
+        client = APIClient()
+        client.force_authenticate(make_user())
+
+        response = client.post(self.url, self.new_plan, format='json')
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Plan.objects.filter(name='Team').exists())
+
+    def test_staff_can_create_plan(self):
+        client = APIClient()
+        client.force_authenticate(make_user(is_staff=True))
+
+        response = client.post(self.url, self.new_plan, format='json')
+
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(Plan.objects.filter(name='Team').exists())
