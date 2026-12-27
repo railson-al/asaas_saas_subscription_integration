@@ -138,6 +138,21 @@ class SyncAsaasSubscriptionsTests(FakeAsaasMixin, TestCase):
 
         self.assertStatuses((subscription, 'ACTIVE'))
 
+    def test_upgrade_does_not_reactivate_who_stopped_paying(self):
+        """Version 0.1.0 stored an overdue Pix charge as CANCELED."""
+        subscription = self.make_sub('PAST_DUE', 'sub_1')
+        subscription.cycle = 'YEARLY'
+        subscription.save()
+        make_payment(subscription.user, 'pay_1', status='RECEIVED', due_date=days(-300))
+        make_payment(subscription.user, 'pay_2', status='CANCELED', due_date=days(-30))
+        self.asaas.payments['pay_1'] = asaas_payment('pay_1', status='RECEIVED', due=days(-300))
+        self.asaas.payments['pay_2'] = asaas_payment('pay_2', status='OVERDUE', due=days(-30))
+
+        self.sync()
+
+        self.assertStatuses((subscription, 'PAST_DUE'))
+        self.assertEqual(Payment.objects.get(asaas_payment_id='pay_2').status, 'OVERDUE')
+
     def test_replays_pending_events_and_deletes_old_ones(self):
         subscription = self.make_sub('PENDING', 'sub_1')
         now = timezone.now()

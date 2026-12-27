@@ -63,6 +63,7 @@ class Command(BaseCommand):
             logger.warning(
                 'Unknown Asaas status %r for subscription %s; left unchanged', remote_sub.get('status'), asaas_id,
             )
-        for remote in remote_payments:
+        # Newest first, so an unpaid charge is known before an older paid one could reactivate the subscription.
+        for remote in sorted(remote_payments, key=lambda payment: payment.get('dueDate') or '', reverse=True):
             apply_remote_payment(remote)
         return True

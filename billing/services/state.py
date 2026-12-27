@@ -36,7 +36,7 @@ TRANSITIONS = {
 # means exactly this: a dedicated event, or the current status read from the API.
 AUTHORITATIVE_TRANSITIONS = {
     P.CHARGEBACK: {P.CONFIRMED, P.RECEIVED},
-    P.CANCELED: {P.PENDING},
+    P.CANCELED: {P.PENDING, P.OVERDUE},
 }
 
 REMOTE_PAYMENT_STATUS = {
