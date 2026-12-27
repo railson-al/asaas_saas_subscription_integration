@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        django: ["5.2", "6.0"]
+        django: ["5.2", "6.0", "6.1"]
         database: [sqlite, postgresql]
     services:
       postgres:
