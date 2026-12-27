@@ -8,6 +8,7 @@ Locks are always taken in the same order: Subscription, then Payment.
 import calendar
 import enum
 import logging
+import uuid
 from datetime import timedelta
 
 from django.db import transaction
@@ -63,13 +64,14 @@ class Outcome(enum.Enum):
 
 
 @transaction.atomic
-def apply_payment(data, target, *, authoritative=False, user=None):
+def apply_payment(data, target, *, authoritative=False, user=None, local_id=None):
     """
     Create the local payment for an Asaas payment object, or move it to `target`,
     and update its subscription.
 
-    `user` is the owner of a one-off payment that has no local row yet; for
-    subscription payments the owner comes from the subscription.
+    `user` and `local_id` are the owner and the primary key of a one-off payment
+    that has no local row yet. For subscription payments the owner comes from the
+    subscription.
     """
     fields = parse_payment(data)
     subscription = _lock_subscription(fields['subscription'])
@@ -80,6 +82,7 @@ def apply_payment(data, target, *, authoritative=False, user=None):
         _, created = Payment.objects.get_or_create(
             asaas_payment_id=fields['id'],
             defaults={
+                'id': local_id or uuid.uuid4(),
                 'user_id': owner_id,
                 'subscription': subscription,
                 'value': fields['value'],

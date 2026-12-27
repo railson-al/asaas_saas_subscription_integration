@@ -59,6 +59,7 @@ class SubscribeView(BillingAPIView):
             value=new.plan.price_for(new.cycle),
             cycle=new.cycle,
             next_due_date=new.next_due_date,
+            external_reference=new.pk,
             description=f"Subscription to {new.plan.name} ({new.cycle})",
         )
         return remote['id']

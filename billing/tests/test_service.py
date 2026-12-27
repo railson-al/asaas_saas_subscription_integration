@@ -12,7 +12,7 @@ from ..models import Customer
 from ..services import asaas_service
 from ..services.asaas_service import AsaasAPIException
 
-from .helpers import CPF, FakeAsaasMixin, make_user
+from .helpers import CPF, FakeAsaasMixin, asaas_payment, make_user
 
 
 class EmailUser(AbstractBaseUser):
@@ -39,11 +39,16 @@ class RequestTests(FakeAsaasMixin, SimpleTestCase):
         self.assertTrue(kwargs['headers']['User-Agent'])
         self.assertEqual(kwargs['timeout'], 5)
 
+    def create_payment(self):
+        return asaas_service.create_payment(
+            'cus_1', 'PIX', Decimal('10'), date(2026, 12, 20), external_reference='local-id',
+        )
+
     def assertFails(self, failure, status_code):
         self.asaas.failures['POST', '/payments'] = failure
         with self.assertLogs(asaas_service.logger, 'ERROR') as logs:
             with self.assertRaises(AsaasAPIException) as ctx:
-                asaas_service.create_payment('cus_1', 'PIX', Decimal('10'), date(2026, 12, 20))
+                self.create_payment()
         self.assertEqual(ctx.exception.status_code, status_code)
         self.assertNotIn('secret detail', str(ctx.exception.detail))
         return logs.output[0]
@@ -62,6 +67,35 @@ class RequestTests(FakeAsaasMixin, SimpleTestCase):
         html = MagicMock(status_code=200, json=MagicMock(side_effect=ValueError))
         self.asaas.response = lambda *args: html
         self.assertFails((200, '<html>'), 503)
+
+    def test_ambiguous_create_failure_adopts_the_created_object(self):
+        for failure in (requests.Timeout('late'), (502, 'bad gateway'), (200, {'no': 'id'})):
+            with self.subTest(failure):
+                self.asaas.payments.clear()
+                self.asaas.create_response = failure
+                self.assertEqual(self.create_payment()['id'], next(iter(self.asaas.payments)))
+
+    def test_ambiguous_create_failure_without_the_object_is_looked_up_once(self):
+        self.assertFails(requests.Timeout('late'), 503)
+
+        lookups = self.asaas.called('GET', '/payments')
+        self.assertEqual([call[2]['params'] for call in lookups], [{'externalReference': 'local-id'}])
+
+    def test_object_with_another_reference_is_never_adopted(self):
+        self.asaas.search = lambda path, params: [asaas_payment('pay_of_someone_else', externalReference='other')]
+
+        self.assertFails(requests.Timeout('late'), 503)
+
+    def test_failed_lookup_keeps_the_original_error(self):
+        self.asaas.failures['GET', '/payments'] = (400, 'secret detail')
+
+        self.assertFails(requests.Timeout('late'), 503)
+
+    def test_rejected_create_is_not_looked_up(self):
+        self.assertFails((400, 'secret detail'), 400)
+        self.assertFails((429, 'secret detail'), 503)
+
+        self.assertEqual(self.asaas.called('GET', '/payments'), [])
 
     def test_update_subscription_uses_put(self):
         self.asaas.subscriptions['sub_1'] = {'id': 'sub_1'}

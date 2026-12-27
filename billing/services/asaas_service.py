@@ -71,6 +71,29 @@ def _create(path, payload):
     return data
 
 
+def _create_once(path, payload, external_reference):
+    """
+    Create an object identified by our own id. After a timeout or a 5xx, Asaas
+    may have created it anyway, so look for it once before giving up: a retry by
+    the customer would create a second charge.
+    """
+    reference = str(external_reference)
+    try:
+        return _create(path, {**payload, 'externalReference': reference})
+    except AsaasAPIException as error:
+        if error.asaas_status and error.asaas_status < 500:
+            raise  # rejected, so nothing was created
+        try:
+            found = _request('GET', path, params={'externalReference': reference}).get('data') or []
+        except AsaasAPIException:
+            found = []
+        for item in found:
+            if item.get('externalReference') == reference:
+                return item
+        logger.error('Asaas POST %s may have created an object with externalReference %s', path, reference)
+        raise error
+
+
 def _customer_payload(user, cpf_cnpj):
     # Works with custom user models: only the AbstractBaseUser API is assumed.
     full_name = user.get_full_name() if hasattr(user, 'get_full_name') else ''
@@ -99,14 +122,14 @@ def ensure_customer(user, cpf_cnpj):
     return customer_id
 
 
-def create_payment(customer_id, billing_type, value, due_date, description=''):
-    return _create('/payments', {
+def create_payment(customer_id, billing_type, value, due_date, external_reference, description=''):
+    return _create_once('/payments', {
         'customer': customer_id,
         'billingType': billing_type,
         'value': float(value),
         'dueDate': due_date.isoformat(),
         'description': description,
-    })
+    }, external_reference)
 
 
 def get_payment(payment_id):
@@ -117,15 +140,15 @@ def get_pix_qrcode(payment_id):
     return _request('GET', f'/payments/{payment_id}/pixQrCode')
 
 
-def create_subscription(customer_id, billing_type, value, cycle, next_due_date, description=''):
-    return _create('/subscriptions', {
+def create_subscription(customer_id, billing_type, value, cycle, next_due_date, external_reference, description=''):
+    return _create_once('/subscriptions', {
         'customer': customer_id,
         'billingType': billing_type,
         'value': float(value),
         'nextDueDate': next_due_date.isoformat(),
         'cycle': cycle,
         'description': description,
-    })
+    }, external_reference)
 
 
 def update_subscription(subscription_id, value, cycle, next_due_date):

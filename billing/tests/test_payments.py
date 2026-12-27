@@ -1,6 +1,7 @@
 from decimal import Decimal
 from unittest.mock import patch
 
+import requests
 from django.test import override_settings
 from django.urls import reverse_lazy
 
@@ -57,6 +58,16 @@ class PaymentViewTests(WebhookMixin, AuthenticatedAPITestCase):
 
         self.assertEqual(response.status_code, 201)
         self.assertNotIn('pix', response.data)
+
+    def test_payment_created_before_a_timeout_is_adopted(self):
+        self.asaas.create_response = requests.Timeout('late')
+
+        response = self.pay()
+
+        self.assertEqual(response.status_code, 201)
+        payment = Payment.objects.get()
+        self.assertEqual([payment.asaas_payment_id], list(self.asaas.payments))
+        self.assertEqual(self.asaas.payments[payment.asaas_payment_id]['externalReference'], str(payment.pk))
 
     def test_asaas_error_is_generic(self):
         self.asaas.failures['POST', '/payments'] = (400, 'secret detail')

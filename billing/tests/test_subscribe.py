@@ -1,6 +1,7 @@
 from decimal import Decimal
 from unittest.mock import patch
 
+import requests
 from django.db import DatabaseError
 from django.test import override_settings
 from django.urls import resolve, reverse_lazy
@@ -151,6 +152,17 @@ class SubscribeViewTests(WebhookMixin, AuthenticatedAPITestCase):
 
         self.assertEqual(self.subscribe().status_code, 201)
         self.assertEqual(self.asaas.canceled, [])
+
+    def test_subscription_created_before_a_timeout_is_adopted(self):
+        self.asaas.create_response = requests.Timeout('late')
+
+        response = self.subscribe()
+
+        self.assertEqual(response.status_code, 201)
+        subscription = Subscription.objects.get()
+        self.assertEqual([subscription.asaas_subscription_id], list(self.asaas.subscriptions))
+        remote = self.asaas.subscriptions[subscription.asaas_subscription_id]
+        self.assertEqual(remote['externalReference'], str(subscription.pk))
 
     def test_customer_is_reused(self):
         self.subscribe()

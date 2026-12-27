@@ -77,6 +77,7 @@ class FakeAsaas:
         self.subscriptions = {}
         self.payments = {}
         self.canceled = []
+        self.create_response = None  # (status, body) or an exception, sent after the object was created
         self.ids = itertools.count(1)
 
     def __call__(self, method, url, **kwargs):
@@ -87,7 +88,18 @@ class FakeAsaas:
                 if isinstance(failure, Exception):
                     raise failure
                 return self.response(*failure)
-        return self.route(method, path, kwargs.get('json'))
+        if method == 'GET' and path in ('/payments', '/subscriptions'):
+            return self.response(200, {'data': self.search(path, kwargs['params']), 'hasMore': False})
+        response = self.route(method, path, kwargs.get('json'))
+        if self.create_response and method == 'POST' and path != '/customers':
+            if isinstance(self.create_response, Exception):
+                raise self.create_response
+            return self.response(*self.create_response)
+        return response
+
+    def search(self, path, params):
+        items = getattr(self, path.strip('/')).values()
+        return [item for item in items if item.get('externalReference') == params['externalReference']]
 
     def response(self, status, body):
         return MagicMock(status_code=status, text=str(body), json=MagicMock(return_value=body))

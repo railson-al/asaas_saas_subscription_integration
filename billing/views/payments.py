@@ -1,3 +1,5 @@
+import uuid
+
 from django.db import transaction
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -30,19 +32,20 @@ class PaymentView(BillingAPIView):
         data = self.validate(PaymentInputSerializer)
         amount = self.get_amount(request, data)
 
+        payment_id = uuid.uuid4()  # also the reference that finds the charge in Asaas after a timeout
         charge = asaas_service.create_payment(
             customer_id=asaas_service.ensure_customer(request.user, data['cpf_cnpj']),
             billing_type=data['billing_type'],
             value=amount,
             due_date=timezone.localdate(),
+            external_reference=payment_id,
             description=data['description'],
         )
-        apply_payment(charge, Payment.Status.PENDING, user=request.user)
+        apply_payment(charge, Payment.Status.PENDING, user=request.user, local_id=payment_id)
         replay_events(payment_id=charge['id'])
 
-        payment = Payment.objects.get(asaas_payment_id=charge['id'])
         return Response({
-            "payment_id": payment.id,
-            "asaas_payment_id": payment.asaas_payment_id,
+            "payment_id": payment_id,
+            "asaas_payment_id": charge['id'],
             **charge_details(charge, data['billing_type']),
         }, status=status.HTTP_201_CREATED)
