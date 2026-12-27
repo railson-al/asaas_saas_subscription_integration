@@ -1,4 +1,3 @@
-from django.utils import timezone
 from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 
@@ -9,13 +8,12 @@ from .base import BillingAPIView
 
 class PendingPixView(BillingAPIView):
     def get(self, request):
-        pending = Payment.objects.filter(
-            user=request.user, billing_type=BillingType.PIX, status=Payment.Status.PENDING,
-        )
-        # Asaas creates renewal charges weeks ahead, so the furthest one is not the one to pay now.
+        # Oldest first: Asaas creates the next charge weeks ahead, and an overdue one can still be paid.
         payment = (
-            pending.filter(due_date__gte=timezone.localdate()).order_by('due_date', '-created_at').first()
-            or pending.order_by('-due_date').first()
+            Payment.objects
+            .filter(user=request.user, billing_type=BillingType.PIX, status__in=Payment.OPEN_STATUSES)
+            .order_by('due_date', 'created_at')
+            .first()
         )
         if not payment:
             raise NotFound('No pending PIX payment')

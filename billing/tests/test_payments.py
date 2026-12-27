@@ -101,29 +101,31 @@ class PaymentViewTests(WebhookMixin, AuthenticatedAPITestCase):
 class PendingPixViewTests(AuthenticatedAPITestCase):
     url = reverse_lazy('pending_pix')
 
-    def add(self, asaas_id, offset, user=None):
+    def add(self, asaas_id, offset, user=None, status='PENDING'):
         self.asaas.payments[asaas_id] = {'id': asaas_id}
-        make_payment(user or self.user, asaas_id, due_date=days(offset))
+        make_payment(user or self.user, asaas_id, due_date=days(offset), status=status)
 
     def test_no_pending_payment(self):
         self.assertEqual(self.client.get(self.url).status_code, 404)
 
-    def test_returns_latest_pending_pix_of_this_user(self):
-        self.add('pay_other', 5, user=make_user('other'))
-        self.add('pay_old', -1)
-        self.add('pay_new', 0)
+    def test_returns_the_oldest_unpaid_pix_of_this_user(self):
+        self.add('pay_other', -9, user=make_user('other'))
+        self.add('pay_paid', -8, status='RECEIVED')
+        self.add('pay_canceled', -7, status='CANCELED')
+        self.add('pay_next_month', 30)
+        self.add('pay_now', 0)
 
         response = self.client.get(self.url)
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['asaas_payment_id'], 'pay_new')
+        self.assertEqual(response.data['asaas_payment_id'], 'pay_now')
         self.assertEqual(response.data['payload'], 'pix-code')
 
-    def test_a_renewal_created_ahead_does_not_hide_the_current_charge(self):
-        self.add('pay_now', 0)
-        self.add('pay_next_month', 30)
+    def test_overdue_charge_comes_before_the_next_one(self):
+        self.add('pay_overdue', -5, status='OVERDUE')
+        self.add('pay_next', 25)
 
-        self.assertEqual(self.client.get(self.url).data['asaas_payment_id'], 'pay_now')
+        self.assertEqual(self.client.get(self.url).data['asaas_payment_id'], 'pay_overdue')
 
     def test_asaas_error_is_generic(self):
         self.add('pay_now', 0)
