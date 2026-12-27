@@ -10,11 +10,9 @@ All endpoints expect an `Authorization: Bearer <token>` header, since the users 
 
 ## 1. Subscribing to a Plan (Credit Card)
 
-When the user selects a plan and inputs their credit card details in your frontend:
-
 ### Step 1: Subscribe
 
-The frontend calls the Django API to create the subscription. Asaas will charge the credit card registered to the customer in Asaas (Note: For this to work out-of-the-box, you should either integrate Asaas' transparent checkout javascript to tokenize the card, or pass the credit card token details to the backend. *Our current backend assumes the customer already has a billing method, or Asaas handles the charge via email. If you need transparent checkout, the backend needs to accept the `creditCardToken` in this payload.*)
+The API never receives card data. It creates the subscription and returns `invoice_url`, the Asaas page where the customer types the card. Collecting the card in your own page (Asaas tokenization) is not supported by this backend.
 
 **Frontend Request:**
 
@@ -36,13 +34,21 @@ curl -X POST http://localhost:8000/api/billing/subscribe/ \
 {
     "message": "Subscription created successfully",
     "subscription_id": "ab12...",
-    "asaas_subscription_id": "sub_12345"
+    "asaas_subscription_id": "sub_12345",
+    "invoice_url": "https://sandbox.asaas.com/i/..."
 }
 ```
 
-### Step 2: Confirmation
+`invoice_url` can be missing if Asaas did not answer in time. The subscription still exists; do not send the request again.
 
-The frontend can now show a "Success! Your subscription is active" screen.
+### Step 2: Payment and confirmation
+
+A `201` means the subscription was created, not that it was paid. It is still `PENDING` at this point:
+
+1. Send the customer to `invoice_url` to pay.
+2. Show a "waiting for payment" screen and poll `GET /api/billing/me/` until `status` is `ACTIVE`.
+
+Access starts when Asaas confirms the card charge. Only show the success screen after `ACTIVE`.
 
 ---
 
@@ -75,8 +81,9 @@ curl -X POST http://localhost:8000/api/billing/subscribe/ \
     "message": "Subscription created successfully",
     "subscription_id": "ab12...",
     "asaas_subscription_id": "sub_12345",
+    "invoice_url": "https://sandbox.asaas.com/i/...",
     "pix": {
-        "encodedImage": "data:image/png;base64,...",
+        "encodedImage": "iVBORw0KGgo...",
         "payload": "00020101021226...",
         "expirationDate": "2026-03-06 23:59:59"
     }
@@ -85,24 +92,26 @@ curl -X POST http://localhost:8000/api/billing/subscribe/ \
 
 ### Step 2: Display QR Code
 
-Parse the `pix` object from the response and display the `encodedImage` in an `<img>` tag:
+`encodedImage` is a base64 PNG without the `data:` prefix:
 
 ```html
-<!-- Example React/Vue -->
-<img src={response.pix.encodedImage} alt="Pix QR Code" />
+<!-- React -->
+<img src={`data:image/png;base64,${response.pix.encodedImage}`} alt="Pix QR Code" />
 <p>Copy Paste Code: {response.pix.payload}</p>
 ```
 
-### Step 3: Poll or Listen for Payment (Optional but Recommended)
+`pix` can be missing if Asaas failed to generate the QR code. The subscription exists: ask for the code again with `GET /api/billing/pix/pending/` or send the customer to `invoice_url`.
+
+### Step 3: Poll for the payment
 
 The user will pay on their phone. Once they pay, Asaas sends a webhook to your Django backend, which updates the local DB.
-Your frontend can optionally poll an endpoint (e.g., `/me/`) every 5 seconds to see when `user.subscription.status` changes from `"PENDING"` to `"ACTIVE"`. Once it does, redirect them to the success page!
+Poll `GET /api/billing/me/` every few seconds until `status` changes from `PENDING` to `ACTIVE`, then show the success page.
 
 ---
 
 ## 3. One-off Payments (Pix)
 
-If you are selling a single product or consulting session.
+For a single charge. By default the API charges the `value` sent by the client; a project that sells something with a fixed price must override that on the server (see `PaymentView.get_amount` in the README).
 
 **Frontend Request:**
 
@@ -124,8 +133,9 @@ curl -X POST http://localhost:8000/api/billing/pay/ \
 {
     "payment_id": "xy98...",
     "asaas_payment_id": "pay_987654",
+    "invoice_url": "https://sandbox.asaas.com/i/...",
     "pix": {
-        "encodedImage": "data:image/png;base64,...",
+        "encodedImage": "iVBORw0KGgo...",
         "payload": "00020101021226..."
     }
 }
@@ -197,3 +207,26 @@ curl -X GET http://localhost:8000/api/billing/me/ \
     "status": "no_subscription"
 }
 ```
+
+---
+
+## 6. Errors
+
+Billing endpoints return `{"error": "..."}`. Invalid input also has `fields`, with a list of messages per field:
+
+```json
+{
+    "error": "Invalid input.",
+    "fields": {"cycle": ["\"monthly\" is not a valid choice."]}
+}
+```
+
+| Status | Meaning |
+| --- | --- |
+| 400 | Invalid input (`fields` present), or Asaas rejected the data |
+| 401 | Missing or expired token (the body comes from the authentication class, with `detail`) |
+| 404 | Plan not found, or no pending Pix payment |
+| 409 | The subscription changed during the request. Reload `/api/billing/me/` before trying again |
+| 503 | Asaas is unavailable. Try again later |
+
+`billing_type` and `cycle` must be uppercase: `PIX` or `CREDIT_CARD`, `MONTHLY` or `YEARLY`.

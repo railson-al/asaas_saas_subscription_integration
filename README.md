@@ -1,62 +1,196 @@
-# Asaas SaaS Subscription Integration
+# Asaas billing for Django
 
-Django REST API that adds paid plans to a SaaS product using the [Asaas](https://www.asaas.com/) payment gateway, popular in Brazil. Users subscribe to a plan monthly or yearly, pay with Pix or credit card, and Asaas webhooks keep the local database in sync with what was actually paid.
+A reusable Django app that adds subscriptions and one-off payments through [Asaas](https://www.asaas.com/), a Brazilian payment gateway. It gives a Django REST Framework project the endpoints to subscribe and pay with Pix or credit card, receives the Asaas webhooks, and tells your code who has an active plan.
 
-## What it does
+The app is the `billing` package. `core` is only a demo project to run it.
 
-- **Plans with feature limits:** each plan has monthly and yearly prices and a JSON `features` object (for example `{"max_projects": 5}`), checked in code with `check_feature_limit`.
-- **Subscriptions:** creates the Asaas customer and subscription, stores it locally as `PENDING` and, for Pix, returns the first charge's QR code right away.
-- **One-off payments:** single Pix or credit card charges, with the Pix QR code in the response.
-- **Webhooks:** `PAYMENT_CREATED`, `PAYMENT_RECEIVED`, `PAYMENT_OVERDUE`, `PAYMENT_REFUNDED` and `SUBSCRIPTION_CANCELED` update payments and subscriptions. Requests are authenticated with the Asaas access token header, and repeated deliveries don't duplicate payments.
-- **Access control:** a DRF permission, `HasActiveSubscription`, protects endpoints that need a paid plan. Only staff can create or change plans.
-- **Scheduled jobs:** management commands that catch missed webhooks, move expired subscriptions to `PAST_DUE` after a grace period, and settle abandoned Pix charges.
+Requires Python 3.12+, Django 5.2+ and Django REST Framework.
 
-## Stack
+## Use it in your project
 
-Python 3.12, Django 6, Django REST Framework, Simple JWT, django-cors-headers, `requests` for the Asaas API (with timeouts), SQLite for local development, and `uv` for dependencies.
+### 1. Install
 
-## How it was built
-
-The project was written spec-first: [`specs/payments/`](specs/payments/) holds the specifications for payment methods, subscriptions, permissions, background jobs and webhooks, written before the code. [`billing/README.md`](billing/README.md) documents the API with request and response examples, and [`docs/FRONTEND_GUIDE.md`](docs/FRONTEND_GUIDE.md) explains how a front end consumes it.
-
-## Project layout
-
+```bash
+uv add "asaas-saas-subscription-integration @ git+https://github.com/railson-al/asaas_saas_subscription_integration"
+# or
+pip install "asaas-saas-subscription-integration @ git+https://github.com/railson-al/asaas_saas_subscription_integration"
 ```
-core/                 Django project: settings, URLs, JWT auth, /me endpoint
-billing/
-  models.py           Plan, Subscription, Payment
-  services/           Asaas API client (customers, payments, subscriptions, Pix QR codes)
-  views/              plans, subscriptions, payments, pending Pix, webhooks
-  permissions.py      HasActiveSubscription, IsAdminOrReadOnly, check_feature_limit
-  management/         scheduled sync and clean-up commands
-  tests.py            API, webhook, permission and service tests (Asaas mocked)
-specs/payments/       specifications written before the code
-docs/                 front-end integration guide
+
+This installs from the default branch. The `v0.2.0` tag is created after this version is merged; once it exists, add `@v0.2.0` to the end of the URL to pin it.
+
+You can also copy the `billing/` folder into your project and change it freely. In that case install `djangorestframework` and `requests` yourself.
+
+The package is called `billing`, so your project cannot have another top-level package or app label with that name.
+
+### 2. Configure
+
+```python
+# settings.py
+INSTALLED_APPS = [
+    # ...
+    'rest_framework',
+    'billing',
+]
+
+ASAAS_API_KEY = os.environ['ASAAS_API_KEY']
+ASAAS_WEBHOOK_TOKEN = os.environ['ASAAS_WEBHOOK_TOKEN']
+ASAAS_API_URL = 'https://api.asaas.com/v3'  # production; the default is the sandbox
 ```
+
+```python
+# urls.py
+urlpatterns = [
+    # ...
+    path('api/billing/', include('billing.urls')),
+]
+```
+
+```bash
+python manage.py migrate
+```
+
+| Setting | Default | |
+| --- | --- | --- |
+| `ASAAS_API_KEY` | empty | API key of your Asaas account |
+| `ASAAS_WEBHOOK_TOKEN` | empty | Secret shared with the webhook, at least 32 characters. While empty, every webhook is rejected |
+| `ASAAS_API_URL` | `https://api-sandbox.asaas.com/v3` | |
+| `ASAAS_REQUEST_TIMEOUT` | `10` | Seconds |
+| `ASAAS_GRACE_PERIOD_DAYS` | `3` | Days of access after an unpaid due date |
+| `ASAAS_USER_AGENT` | package name | Identifies your application to Asaas |
+
+The endpoints use the authentication classes of your project (`REST_FRAMEWORK['DEFAULT_AUTHENTICATION_CLASSES']`). Custom user models work, with or without a `username` field. Keep `USE_TZ = True` (the Django default), and set `TIME_ZONE = 'America/Sao_Paulo'` so due dates follow the Brazilian calendar.
+
+Create the plans in the Django admin. `features` is a JSON object with your limits, for example `{"max_projects": 5}`.
+
+### 3. Set up the webhook
+
+In the Asaas dashboard, create a webhook with:
+
+- **URL:** `https://<your-host>/api/billing/webhooks/asaas/`
+- **Token:** the value of `ASAAS_WEBHOOK_TOKEN`
+- **Delivery:** sequential
+- **Events:**
+  - `PAYMENT_CREATED`, `PAYMENT_UPDATED`, `PAYMENT_CONFIRMED`, `PAYMENT_RECEIVED`, `PAYMENT_OVERDUE`
+  - `PAYMENT_DELETED`, `PAYMENT_RESTORED`, `PAYMENT_REFUNDED`
+  - `PAYMENT_CHARGEBACK_REQUESTED`, `PAYMENT_CHARGEBACK_DISPUTE`, `PAYMENT_AWAITING_CHARGEBACK_REVERSAL`
+  - `SUBSCRIPTION_DELETED`, `SUBSCRIPTION_INACTIVATED`
+
+Other events are answered with 200 and ignored.
+
+### 4. Schedule the commands
+
+```cron
+0 3 * * *  python manage.py sync_asaas_subscriptions
+0 4 * * *  python manage.py revoke_expired_access
+0 * * * *  python manage.py check_expired_pix
+```
+
+- `sync_asaas_subscriptions` recovers missed webhooks from the Asaas API, and deletes stored events older than 90 days.
+- `revoke_expired_access` moves `ACTIVE` subscriptions to `PAST_DUE` when the grace period ends. Without it, a customer who stops paying keeps access.
+- `check_expired_pix` updates Pix charges that are still pending.
+
+### 5. Protect your views
+
+```python
+from billing.permissions import HasActiveSubscription, check_feature_limit
+
+class CreateProjectView(APIView):
+    permission_classes = [HasActiveSubscription]
+
+    def post(self, request):
+        if not check_feature_limit(request.user, 'max_projects', request.user.projects.count()):
+            return Response({'error': 'Plan limit reached.'}, status=403)
+        ...
+```
+
+A limit of `-1` means unlimited, and a feature missing from the plan counts as zero.
+
+### 6. Set the price of one-off payments on the server
+
+**By default `/pay/` charges the amount sent by the client.** That is fine for donations or account credits. If the payment buys something with a price, a user could pay 0.01 for it, so override `get_amount`:
+
+```python
+from billing.views import PaymentView
+
+class ProductPaymentView(PaymentView):
+    def get_amount(self, request, data):
+        return get_object_or_404(Product, pk=request.data.get('product_id')).price
+```
+
+Route your view before `billing.urls`, on the same path, so the default one is not reachable:
+
+```python
+path('api/billing/pay/', ProductPaymentView.as_view()),
+path('api/billing/', include('billing.urls')),
+```
+
+### Upgrading from 0.1.0
+
+Run `migrate`, then `sync_asaas_subscriptions`, and only then enable `revoke_expired_access` again. The reason and the full steps are in the [changelog](CHANGELOG.md#upgrading).
 
 ## API
 
-| Method | Path | Auth | Purpose |
-| --- | --- | --- | --- |
-| POST | `/auth/token/` | none | Get a JWT access and refresh token |
-| GET | `/api/billing/plans/` | none | List plans (staff can create and edit) |
-| GET | `/api/billing/me/` | JWT | Current user's subscription |
-| POST | `/api/billing/subscribe/` | JWT | Subscribe to a plan (Pix or credit card); changing plans cancels the previous subscription in Asaas |
-| POST | `/api/billing/pay/` | JWT | One-off payment |
-| GET | `/api/billing/pix/pending/` | JWT | QR code of the latest pending Pix charge |
-| POST | `/api/billing/webhooks/asaas/` | Asaas token | Receive Asaas events |
+Paths are relative to where you include `billing.urls`.
 
-## Running locally
+| Method | Path | Access | Purpose |
+| --- | --- | --- | --- |
+| GET | `plans/` | public | List plans. Staff can also create, edit and delete |
+| GET | `me/` | user | Subscription of the current user |
+| POST | `subscribe/` | user | Subscribe, or change plan |
+| POST | `pay/` | user | One-off payment |
+| GET | `pix/pending/` | user | QR code of the Pix charge to pay now |
+| POST | `webhooks/asaas/` | Asaas token | Receive events |
 
 ```bash
-cp .env.example .env          # then set DJANGO_SECRET_KEY and your Asaas sandbox keys
+curl -X POST http://localhost:8000/api/billing/subscribe/ \
+  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"plan_id": "<uuid>", "billing_type": "PIX", "cycle": "MONTHLY", "cpf_cnpj": "<CPF or CNPJ>"}'
+```
+
+```json
+{
+    "message": "Subscription created successfully",
+    "subscription_id": "<uuid>",
+    "asaas_subscription_id": "sub_123",
+    "invoice_url": "https://sandbox.asaas.com/i/123",
+    "pix": {"encodedImage": "<base64 PNG>", "payload": "000201...", "expirationDate": "2027-01-31 23:59:59"}
+}
+```
+
+`pay/` takes `value`, `billing_type`, `cpf_cnpj` and an optional `description`, and returns `payment_id`, `asaas_payment_id`, `invoice_url` and `pix`. For cards, send the customer to `invoice_url`: card data never passes through this API.
+
+A `201` means the charge exists, not that it was paid. Poll `me/` until the status is `ACTIVE`. Errors are `{"error": "...", "fields": {...}}`. The [front-end guide](docs/FRONTEND_GUIDE.md) covers both flows and every status code.
+
+## How it stays correct
+
+- **One place changes state.** Webhooks, API polling and views all go through `apply_payment` in [`billing/services/state.py`](billing/services/state.py). Payment status only moves along a transition table, so duplicated and late events do nothing.
+- **Access follows payments.** `next_due_date` is the date the customer has paid through, calculated from the paid charges. A refund or chargeback of the current period removes access; one of an older period does not.
+- **Events are stored before they are processed.** If processing fails, the answer is 500 and Asaas delivers again. If the local row does not exist yet, the event waits and is replayed when the row is saved.
+- **Concurrent requests are serialized** with row locks. Two simultaneous subscribe requests end with one subscription, and the other one is canceled in Asaas.
+- **Little personal data is kept.** The CPF/CNPJ is sent to Asaas and not stored, stored events contain only the five payment fields the app uses, and Asaas error messages go to the server log, not to the client.
+
+## Run the demo
+
+```bash
+cp .env.example .env    # set DJANGO_SECRET_KEY and the Asaas sandbox values
 uv sync
 uv run python manage.py migrate
 uv run python manage.py createsuperuser
 uv run python manage.py runserver
 ```
 
-In the Asaas sandbox dashboard, point the webhook to `https://<your-host>/api/billing/webhooks/asaas/` and use the same token as `ASAAS_WEBHOOK_TOKEN`.
+It uses SQLite by default; set `DATABASE_URL` to use PostgreSQL. Get a JWT from `POST /auth/token/`. To receive webhooks locally you need a public URL, for example from a tunnel.
+
+```
+billing/            the reusable app
+  services/         Asaas client, state transitions, webhook events
+  views/            endpoints
+  management/       scheduled commands
+  tests/
+core/               demo project (settings, JWT, URLs)
+specs/payments/     specifications the app was built from
+docs/               front-end guide
+```
 
 ## Tests
 
@@ -64,8 +198,24 @@ In the Asaas sandbox dashboard, point the webhook to `https://<your-host>/api/bi
 uv run python manage.py test billing
 ```
 
-The tests mock the Asaas client, so they run without network access or Asaas credentials.
+Asaas is replaced by a fake at the HTTP level, so no network or credentials are needed. The concurrency tests use real threads and row locks, and are skipped on SQLite. To include them:
 
-## Status
+```bash
+DATABASE_URL=postgres://user:password@localhost:5432/postgres uv run python manage.py test billing
+```
 
-A working integration against the Asaas sandbox, built as a reusable billing module for SaaS products. Before production it needs PostgreSQL, a task scheduler for the management commands, and HTTPS settings for the deployment.
+CI runs everything on Django 5.2 and 6.0, with SQLite and PostgreSQL, and installs the built wheel in an empty project.
+
+## Limits
+
+- Version 0.2.0 has been tested against a fake Asaas, not yet against the real sandbox. Test the full flow there before using it in production.
+- Use PostgreSQL in production. SQLite has no row locks, and MySQL was not tested.
+- Changing plans charges the full price of the new plan, without proration, and access waits for its first payment.
+- A canceled subscription loses access immediately, even if the current period was paid.
+- There is no endpoint for users to cancel. Cancel in Asaas and the webhook updates the app.
+- Partial refunds are not handled.
+- Payments created directly in the Asaas dashboard are recorded only if they belong to a known subscription.
+
+## License
+
+[MIT](LICENSE)
