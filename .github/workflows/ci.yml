@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  DJANGO_SECRET_KEY: only-for-ci-only-for-ci-only-for-ci-only-for-ci
+
+jobs:
+  test:
+    name: Django ${{ matrix.django }}, ${{ matrix.database }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        django: ["5.2", "6.0"]
+        database: [sqlite, postgresql]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # Empty means the SQLite default of core/settings.py.
+      DATABASE_URL: ${{ matrix.database == 'postgresql' && 'postgres://postgres:postgres@localhost:5432/postgres' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv pip install "django~=${{ matrix.django }}.0"
+      - run: uv run --no-sync python manage.py check
+      - run: uv run --no-sync python manage.py makemigrations --check
+      - run: uv run --no-sync python manage.py test billing
+
+  package:
+    name: Wheel in a fresh project
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv build --wheel
+      - run: .github/check-wheel.sh dist/*.whl
