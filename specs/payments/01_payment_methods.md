@@ -23,23 +23,24 @@ Implement Pix and Credit Card payment options using Asaas API to handle one-off 
     - `billingType`: `"CREDIT_CARD"`
     - `value`: Payment amount
     - `dueDate`: Date the payment is due
-    - `creditCard`: Object containing `holderName`, `number`, `expiryMonth`, `expiryYear`, `ccv`.
-    - `creditCardHolderInfo`: Object containing `name`, `email`, `cpfCnpj`, `postalCode`, `addressNumber`, `addressComplement`, `phone`, `mobilePhone`.
-    - *Expected Flow*: The system creates the payment and immediately attempts to process the credit card charge. Returns success or failure based on the response.
+    - *Expected Flow*: The system creates the payment and returns Asaas' `invoiceUrl`, where the customer types the card. Card data never reaches this API. The result arrives by webhook: `PAYMENT_CONFIRMED` when the card is approved, `PAYMENT_RECEIVED` when the money settles about 32 days later.
 
 3. **Database Models Needed**:
     - `Payment`:
         - `id` (UUID)
         - `user` (FK)
+        - `subscription` (FK, null for one-off payments)
         - `asaas_payment_id` (String)
         - `value` (Decimal)
         - `billing_type` (Choices: PIX, CREDIT_CARD)
-        - `status` (Choices: PENDING, RECEIVED, OVERDUE, etc.)
+        - `status` (Choices: PENDING, CONFIRMED, RECEIVED, OVERDUE, REFUNDED, CHARGEBACK, CANCELED)
         - `due_date` (Date)
         - `created_at` (DateTime)
         - `updated_at` (DateTime)
 
 ## Error Handling
 
-- Invalid credit card info needs to return standard validation errors.
-- External API down/timeouts should throw 503 Service Unavailable and suggest retrying.
+- Invalid input returns 400 with a message per field, before any call to Asaas.
+- The reason of an Asaas error is logged on the server; the client gets a generic message.
+- After a timeout or 5xx when creating a charge, look it up once by `externalReference` (the local id) and use it if it exists.
+- Other external API failures should throw 503 Service Unavailable and suggest retrying.

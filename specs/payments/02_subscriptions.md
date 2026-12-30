@@ -7,7 +7,6 @@ Implement monthly and yearly recurring billing cycles via Asaas Subscriptions to
 ## Asaas Endpoints Used
 
 - `POST /v3/subscriptions`: Create a new subscription.
-- `PUT /v3/subscriptions/{id}`: Update an existing subscription.
 - `DELETE /v3/subscriptions/{id}`: Cancel a subscription.
 
 ## Requirements
@@ -18,31 +17,30 @@ Implement monthly and yearly recurring billing cycles via Asaas Subscriptions to
     - `nextDueDate`: Start date of the cycle
     - `value`: Cost of the plan
     - `cycle`: `"MONTHLY"` or `"YEARLY"`
-    - `creditCard` / `creditCardHolderInfo` (if `CREDIT_CARD`)
 
 2. **Database Models Needed**:
-    - `SaaSPlan`:
+    - `Plan`:
         - `id` (UUID)
         - `name` (String)
         - `monthly_price` (Decimal)
         - `yearly_price` (Decimal)
         - `features` (JSON / M2M)
-    - `UserSubscription`:
+    - `Customer`: the Asaas customer id of a user. The CPF/CNPJ is never stored.
+    - `Subscription`:
         - `id` (UUID)
-        - `user` (FK)
+        - `user` (one to one)
         - `plan` (FK)
         - `asaas_subscription_id` (String)
-        - `status` (Choices: ACTIVE, EXPIRED, CANCELED, PAST_DUE)
+        - `status` (Choices: PENDING, ACTIVE, PAST_DUE, CANCELED, EXPIRED)
         - `billing_type` (Choices: PIX, CREDIT_CARD)
         - `cycle` (Choices: MONTHLY, YEARLY)
-        - `next_due_date` (Date)
+        - `next_due_date` (Date): paid through this date, derived from the payments
 
 3. **Upgrades / Downgrades flow**:
-    - Determine credit left on the current plan.
-    - Cancel old Asaas subscription.
-    - Create a new Asaas subscription with the pro-rated value and new cycle.
-    - Update the local `UserSubscription`.
+    - Create the new Asaas subscription at full price. Proration is not implemented.
+    - Cancel the old Asaas subscription. If that fails, cancel the new one and keep the old one.
+    - Replace the local `Subscription` row.
 
 4. **Status Sync**:
-    - Initial creation sets the status based on `billingType` and instant payment feedback.
-    - Pix subscriptions will start strictly `PENDING` until the first payment is cleared via Webhook.
+    - Every subscription starts `PENDING`, for Pix and for card, until its first payment is `CONFIRMED` or `RECEIVED`.
+    - An `ACTIVE` subscription in Asaas only means it exists, never that it was paid.

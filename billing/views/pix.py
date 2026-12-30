@@ -1,28 +1,24 @@
-from rest_framework.views import APIView
+from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
-from rest_framework import status
-from rest_framework.permissions import IsAuthenticated
-from billing.models import Payment
-from billing.services import asaas_service
+
+from ..models import BillingType, Payment
+from ..services import asaas_service
+from .base import BillingAPIView
 
 
-class PendingPixView(APIView):
-    permission_classes = [IsAuthenticated]
-
+class PendingPixView(BillingAPIView):
     def get(self, request):
+        # Oldest first: Asaas creates the next charge weeks ahead, and an overdue one can still be paid.
         payment = (
-            Payment.objects.filter(user=request.user, billing_type='PIX', status='PENDING')
-            .order_by('-due_date')
+            Payment.objects
+            .filter(user=request.user, billing_type=BillingType.PIX, status__in=Payment.OPEN_STATUSES)
+            .order_by('due_date', 'created_at')
             .first()
         )
         if not payment:
-            return Response({"detail": "No pending PIX payment"}, status=status.HTTP_404_NOT_FOUND)
+            raise NotFound('No pending PIX payment')
 
-        try:
-            pix_data = asaas_service.get_pix_qrcode(payment.asaas_payment_id)
-        except asaas_service.AsaasAPIException as e:
-            return Response({"detail": str(e)}, status=e.status_code)
-
+        pix_data = asaas_service.get_pix_qrcode(payment.asaas_payment_id)
         return Response({
             "payment_id": str(payment.id),
             "asaas_payment_id": payment.asaas_payment_id,
